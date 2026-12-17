@@ -1227,6 +1227,7 @@ double g_vol_repeat = 0.0;
 int g_radio_on_last = -1;
 
 bool g_pad_sony = false, g_pad_xinput = false;   // controllers seen in the last poll
+uint16_t g_pad_direct = 0;   // buttons only this plugin reads (PlayStation pads without DSX / DS4Windows), not XInput
 bool g_pad_stick = false;                        // an XInput stick is pushed well past its dead zone
 struct PadPromptFamily {
     WORD prev_sony=0, prev_xbox=0, pending_mirror=0;
@@ -1372,6 +1373,7 @@ void poll_pad()
         g_rt=std::max(g_rt,srt);
     }
     g_pad_now=b|xb;
+    g_pad_direct=b&~xb;
     g_pad_prompts.update(b,xb,g_pad_sony,g_pad_xinput);
 }
 
@@ -2425,6 +2427,61 @@ void remote_stop()
     g_remote_on = false;
 }
 
+// ---- PlayStation buttons for phone-kit apps (this fork only) -------------------------------------------------
+// phone-kit reads only XInput pads. While one of its apps is open, the buttons of a pad only this plugin reads go
+// to it as phone-kit's own {"t":"pad"} lines, held d-pad buttons repeating like phone-kit's. A button XInput also
+// sees is left to phone-kit, so DS4Windows or Steam Input don't press twice.
+vise_handle_t g_phone_sub{};
+bool g_phone_sub_on = false;
+bool g_phone_open = false;   // a phone-kit app is open (event callbacks and the tick run on the same thread)
+
+void VISE_CALL on_phone_host(void*, vise_str_view_t, vise_str_view_t payload)
+{
+    const std::string_view m{payload.data, payload.len};
+    if (m.find("\"t\":\"open\"") != std::string_view::npos) g_phone_open = true;
+    else if (m.find("\"t\":\"close\"") != std::string_view::npos) g_phone_open = false;
+}
+
+void phone_pad_tick()
+{
+    static uint16_t prev = 0;
+    static unsigned long long repeat_at[4] = {};
+    const uint16_t cur = g_pad_direct;
+    if (!g_phone_open) { prev = cur; return; }   // a button held as the app opens is no press
+    static const struct { uint16_t bit; const char* name; } kButtons[] = {
+        {XINPUT_GAMEPAD_DPAD_UP, "up"}, {XINPUT_GAMEPAD_DPAD_DOWN, "down"}, {XINPUT_GAMEPAD_DPAD_LEFT, "left"},
+        {XINPUT_GAMEPAD_DPAD_RIGHT, "right"}, {XINPUT_GAMEPAD_A, "a"}, {XINPUT_GAMEPAD_B, "b"},
+        {XINPUT_GAMEPAD_X, "x"}, {XINPUT_GAMEPAD_Y, "y"}};
+    const auto now = GetTickCount64();
+    for (size_t i = 0; i < std::size(kButtons); ++i) {
+        const bool down = cur & kButtons[i].bit, was = prev & kButtons[i].bit;
+        bool repeat = false;
+        if (!down) continue;
+        if (was) {
+            if (i >= 4 || now < repeat_at[i]) continue;
+            repeat = true;
+            repeat_at[i] = now + 70;
+        } else if (i < 4) {
+            repeat_at[i] = now + 350;
+        }
+        char line[64];
+        const int n = snprintf(line, sizeof line, "{\"t\":\"pad\",\"b\":\"%s\"%s}", kButtons[i].name, repeat ? ",\"r\":true" : "");
+        g_host.emit_event("phone_kit.to_host", std::string_view(line, (size_t)n), VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF);
+    }
+    prev = cur;
+}
+
+void phone_pad_start()
+{
+    g_phone_sub_on = g_host.subscribe_event("phone_kit.to_host", &on_phone_host, nullptr, &g_phone_sub) == VISE_OK;
+}
+
+void phone_pad_stop()
+{
+    if (g_phone_sub_on) g_host.unsubscribe_event(g_phone_sub);
+    g_phone_sub_on = g_phone_open = false;
+}
+
 // The Custom Radio Settings page is served on the script tick. VISE 0.6 runs script ticks only while the
 // game's gameplay scripts run, so none come while the pause menu is open: changes queued up unseen and
 // were thrown away as stale when the game resumed (issues #70 and #64). When ticks have stopped, the
@@ -2506,6 +2563,7 @@ void VISE_CALL on_tick(void*, double dt)
     }
     const bool focused = game_focused();
     poll_pad();
+    phone_pad_tick();
     g_last_input.update(focused, WORD(g_pad_now & ~g_pad_prev), g_pad_stick, g_lt > 60 || g_rt > 60, GetTickCount64());
 
     // Vehicle state through natives.
@@ -3695,6 +3753,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
         g_tick_registered = true;
         remote_start();   // after the tick: answers are sent on it
+        phone_pad_start();
         // The wheel-open prompt is also an input signal when station text is borrowed.
         if (g_cfg.wheel_mode) fm::text_hook_install(&logf,kTemplateLabel);
         fm::pause_row::install(&logf,g_menu.act,host);
@@ -3714,6 +3773,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     { std::lock_guard<std::recursive_mutex> wait(g_pause_menu_mu); }   // a frame that was serving the page is done
     fm::overlay_unbind_vise_hud();
     remote_stop();
+    phone_pad_stop();
     if (g_tick_registered) g_host.unregister_tick(g_tick);
     g_tick_registered = false;
     native_panel.close();
