@@ -82,6 +82,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_tests.exe tests/data
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/tests/Release/gta6cr_remote_tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_menu_tests.exe package/plugins/gta6-custom-radio/radio.ini
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_switch_raster.exe

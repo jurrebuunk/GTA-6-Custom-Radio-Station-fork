@@ -323,11 +323,36 @@ To remove the mod by hand, delete only `plugins\gta6-custom-radio.asi`.
 - The Spotify web player doesn't get game audio effects.
 
 <details>
-<summary>Technical notes, building from source and licenses</summary>
+<summary>Technical notes, remote control for other mods, building from source and licenses</summary>
 
 ## Technical notes
 
 VISE loads the plugin without modifying the game's files. Game audio uses the `.lsix` indexes to recognize radio songs and DJ recordings. The indexes contain fingerprints, not audio. The pause menu uses the game's widgets when available. The wheel display uses VISE's drawing callbacks or a separate click-through window.
+
+## Remote control for other mods
+
+Other mods can steer Custom through VISE's host events (VISE 0.5 or later). A phone app, a script or a stream deck bridge can show what plays, browse each source's songs, and play, pause, skip or queue music. Custom works the same without them.
+
+Emit `custom_radio.call` with `{"id": 1, "fn": "radio.sources", "args": []}`. Custom answers on its next tick with `custom_radio.reply`, carrying the same `id`, `ok` and the value `v` (or the reason in `v` when `ok` is false). It also emits `custom_radio.now` when the song, the source, pause, volume or shuffle changes.
+
+| Call | What it does |
+| :--- | :--- |
+| `radio.now()` | The source, song, album, position, pause, volume and shuffle |
+| `radio.sources()` | Every source on Custom with its kind (local, link, plex, spotify, ...) and number of songs |
+| `radio.songs(index, from)` | A source's songs, a page at a time |
+| `radio.select(index)` | Switches to a source |
+| `radio.play(index, id)` | Plays that song of a source, then goes on from it |
+| `radio.queue(name, ids, start)` | Plays songs picked from any song lists, in that order, on a **Queue** source |
+| `radio.control(what, value)` | `pause`, `play`, `toggle`, `next`, `prev`, `seek`, `volume`, `shuffle` |
+
+The answers and their limits are documented in [`src/remote_control.hpp`](src/remote_control.hpp). Every answer fits through a Luau script, so a script can pass calls on, for example from a phone-kit app:
+
+```lua
+vise.events.on("custom_radio.reply", function(r) print(r.ok, r.v) end)
+vise.events.emit("custom_radio.call", { id = 1, fn = "radio.control", args = { "next" } })
+```
+
+Search `radio.log` for `remote:` to see when another mod first steers Custom.
 
 ## Building from source
 

@@ -90,6 +90,7 @@ struct Source {
     std::string title;          // now-playing text (stream metadata or file name)
     std::string song;           // title alone (tag title, or the file name)
     std::string artist;         // artist tag; empty when unknown
+    std::string id;             // see NowPlaying::id
     bool title_changed = false;
     // Returns frames written (interleaved s16). 0 = end of source / error.
     virtual size_t read(int16_t* out, size_t frames) = 0;
@@ -314,6 +315,7 @@ std::unique_ptr<Source> open_plex(const YtTrack& t, const std::function<bool()>&
         s->artist = t.artist;
         s->title = t.artist.empty() ? t.title : t.artist + " - " + t.title;
     }
+    s->id = t.id;
     return s;
 }
 
@@ -326,6 +328,7 @@ std::unique_ptr<Source> open_youtube(const YtTrack& t)
     s->title = t.artist.empty() ? t.title : t.artist + " - " + t.title;
     s->title_changed = true;
     s->level_key = level_key_youtube(t.id);
+    s->id = t.id;
     return s;
 }
 
@@ -822,6 +825,21 @@ bool RadioEngine::select_station(int i)
     return true;
 }
 
+bool RadioEngine::play_song(int i, const std::string& id)
+{
+    if (i < 0 || i >= count() || station_off(i) || is_stream(i) || is_spotify(i)) return false;
+    {
+        std::lock_guard<std::mutex> lk(want_mu_);
+        want_station_ = i;
+        want_id_ = id;
+    }
+    requested_media_ = -1;
+    track_cmd_ = 0;
+    station_ = i;
+    station_gen_++;
+    return true;
+}
+
 void RadioEngine::next_station()
 {
     const int n = count();
@@ -911,6 +929,12 @@ void RadioEngine::set_tracks(int station, std::vector<YtTrack> tracks)
     yt_[station] = std::make_shared<const std::vector<YtTrack>>(std::move(tracks));
 }
 
+std::shared_ptr<const std::vector<YtTrack>> RadioEngine::tracks(int station)
+{
+    std::lock_guard<std::mutex> lk(yt_mu_);
+    return station >= 0 && station < (int)yt_.size() ? yt_[station] : nullptr;
+}
+
 int RadioEngine::track_list_state(int station)
 {
     std::lock_guard<std::mutex> lk(yt_mu_);
@@ -939,14 +963,16 @@ std::wstring RadioEngine::station_name(int i) const
     return (i >= 0 && i < count()) ? stations_[i].name : L"";
 }
 
-void RadioEngine::publish_title(const std::string& text, const std::string& song, const std::string& artist)
+void RadioEngine::publish_title(const std::string& text, const std::string& song, const std::string& artist,
+                                const std::string& id)
 {
     std::lock_guard<std::mutex> lk(title_mx_);
-    if (text == np_.text && song == np_.title && artist == np_.artist) return;
+    if (text == np_.text && song == np_.title && artist == np_.artist && id == np_.id) return;
     // Streams only send one line ("Artist - Title" usually): it becomes the title.
     np_.text = text;
     np_.title = song.empty() ? text : song;
     np_.artist = artist;
+    np_.id = id;
     title_seq_++;
 }
 
@@ -990,11 +1016,12 @@ void RadioEngine::worker()
         const bool remote = stations_[order_station].youtube;
         order.resize(remote ? (tracks ? tracks->size() : 0) : files_.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-        if (shuffle_) std::shuffle(order.begin(), order.end(), rng);
+        const bool in_order = stations_[order_station].in_order;
+        if (shuffle_ && !in_order) std::shuffle(order.begin(), order.end(), rng);
         order_pos = 0;
         // A YouTube station starts on a song that is already downloaded, if there is one, so it
         // plays at once (the rest download while it plays).
-        if (shuffle_ && tracks) {
+        if (shuffle_ && !in_order && tracks) {
             const auto& tr = *tracks;
             std::wstring path;
             for (size_t k = 0; k < order.size() && k < 2000; ++k)
@@ -1028,7 +1055,26 @@ void RadioEngine::worker()
             return tracks && order[pos] < tracks->size() ? widen((*tracks)[order[pos]].id) : std::wstring();
         }
         return order[pos] < files_.size() ? files_[order[pos]] : std::wstring();
+    };    // play_song: that song next, then on from it (in a shuffled source the rest stays shuffled). id_of(k) is the
+    // id of song k of the source's list.
+    auto take_wanted = [&](int station, const auto& id_of) {
+        std::string want;
+        {
+            std::lock_guard<std::mutex> lk(want_mu_);
+            if (want_station_ != station) return;
+            want.swap(want_id_);
+            want_station_ = -1;
+        }
+        if (order_pos >= order.size()) reshuffle();
+        for (size_t k = 0; k < order.size(); ++k) {
+            if (id_of(order[k]) != want) continue;
+            if (stations_[station].in_order || !shuffle_) order_pos = k;
+            else std::swap(order[k], order[order_pos]);
+            clock_skip_s = 0;
+            break;
+        }
     };
+
     std::vector<SourceMemo> memo;   // per source; grows as needed (sources can be added while running)
     auto memo_at = [&](int station) -> SourceMemo& {
         if ((size_t)station >= memo.size()) memo.resize((size_t)station + 1);
@@ -1262,6 +1308,7 @@ void RadioEngine::worker()
                     const bool restart = cur_rate_ && played > (uint64_t)cur_rate_ * 3;
                     order_pos = restart ? cur_pos : (cur_pos > 0 ? cur_pos - 1 : 0);
                 }
+                take_wanted(st, [&](size_t k) { return k < tracks->size() ? (*tracks)[k].id : std::string(); });
                 // Radio clock: songs that "played" while you were away, passed over by their listed length.
                 while (clock_skip_s > 0 && clock_walk < kClockWalk && !order.empty()) {
                     if (order_pos >= order.size()) reshuffle();
@@ -1310,6 +1357,7 @@ void RadioEngine::worker()
                     const bool restart = cur_rate_ && played > (uint64_t)cur_rate_ * 3;
                     order_pos = restart ? cur_pos : (cur_pos > 0 ? cur_pos - 1 : 0);
                 }
+                take_wanted(st, [&](size_t k) { return k < files_.size() ? narrow(files_[k]) : std::string(); });
                 // Local music: next file in the play order; skip unreadable files.
                 for (size_t tries = 0; tries < files_.size() && !src; ++tries) {
                     if (order_pos >= order.size()) reshuffle();
@@ -1317,6 +1365,7 @@ void RadioEngine::worker()
                     const std::wstring& f = files_[order[order_pos++]];
                     src = open_file(f);
                     if (!src) { log_("custom-radio: skipped unreadable file %s", narrow(f).c_str()); continue; }
+                    src->id = narrow(f);
                     np_len_ = src->length();
                     np_rate_ = src->rate;
                     np_pos_ = 0;
@@ -1386,7 +1435,7 @@ void RadioEngine::worker()
             }
             log_("custom-radio: [%s] %s", narrow(s.name).c_str(), src->title.c_str());
             src->title_changed = false;
-            publish_title(src->title, src->song, src->artist);
+            publish_title(src->title, src->song, src->artist, src->id);
             // Through the game the PC's sound device isn't needed: a device that can't open doesn't stop Custom.
             if (!out.matches(2, src->rate) && !out.open(2, src->rate) && !game_feed_.load()) {
                 log_("custom-radio: could not open audio output (%u Hz, %u ch)", src->rate, src->channels);
@@ -1509,7 +1558,7 @@ void RadioEngine::worker()
         if (src->title_changed) {
             src->title_changed = false;
             log_("custom-radio: [%s] %s", narrow(stations_[src_station].name).c_str(), src->title.c_str());
-            publish_title(src->title, src->song, src->artist);
+            publish_title(src->title, src->song, src->artist, src->id);
         }
         if (got > 0) {
             if (through_game) {

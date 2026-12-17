@@ -130,6 +130,41 @@ bool remote_refresh(const std::vector<std::wstring>& files) {
     f.engine.next_track(); CHECK(f.hear("Remote C"));
     return true;
 }
+// Another mod picks a song (remote_control.cpp): it plays at once, then the source goes on from it. A queue
+// plays in its own order even with shuffle on.
+bool picked_song(const std::vector<std::wstring>& files) {
+    Fixture f(files);
+    CHECK(f.hear("A", 0.1));
+    std::string c;   // the fixture's paths are ASCII
+    for (const wchar_t ch : files[2]) c += (char)ch;
+    CHECK(f.engine.play_song(0, c));
+    CHECK(f.hear("C"));
+    CHECK(f.engine.now_playing().id == c);
+    f.engine.next_track(); CHECK(f.hear("A"));
+    f.engine.set_tracks(2, {{"plex-p1","P1","",12}, {"plex-p2","P2","",12}, {"plex-p3","P3","",12}});
+    f.engine.set_shuffle(true);
+    CHECK(f.engine.play_song(2, "plex-p3"));
+    CHECK(f.hear("P3"));
+    CHECK(f.engine.now_playing().id == "plex-p3");
+    fm::Station queue{L"Queue", "queue:", true};
+    queue.in_order = true;
+    const int q = f.engine.add_station(queue);
+    CHECK(q == 3);
+    f.engine.set_tracks(q, {{"plex-q1","Q1","",12}, {"plex-q2","Q2","",12}, {"plex-q3","Q3","",12}, {"plex-q4","Q4","",12}});
+    CHECK(f.engine.tracks(q) && f.engine.tracks(q)->size() == 4 && !f.engine.tracks(0));
+    CHECK(f.engine.station_list(q) && !f.engine.station_list(0) && f.engine.station_media(1) == 1 && f.engine.station_url(q) == "queue:");
+    CHECK(f.engine.play_song(q, "plex-q3"));
+    CHECK(f.hear("Q3"));
+    f.engine.next_track(); CHECK(f.hear("Q4"));
+    f.engine.next_track(); CHECK(f.hear("Q1"));
+    CHECK(f.engine.play_song(q, "plex-q2"));   // again on the source that plays
+    CHECK(f.hear("Q2"));
+    f.engine.next_track(); CHECK(f.hear("Q3"));
+    CHECK(!f.engine.play_song(1, "x") && !f.engine.play_song(9, "x"));   // an app, and no such source
+    CHECK(f.engine.play_song(q, "plex-gone"));   // not in it: the source plays as usual
+    CHECK(f.until([](const fm::NowPlaying& n) { return n.title.size() == 2 && n.title[0] == 'Q'; }));
+    return true;
+}
 bool clock_off(const std::vector<std::wstring>& files, bool spotify) {
     Fixture f(files);
     f.engine.set_radio_clock(false);
@@ -198,6 +233,7 @@ int wmain(int argc, wchar_t** argv) {
     run("paused Spotify detour", detour(files, true, false));
     run("Spotify detour across track end", detour(files, false, true));
     run("current versus unrelated remote playlist refresh", remote_refresh(files));
+    run("a song or a queue picked by another mod", picked_song(files));
     run("clock Off, Spotify detour holds position and order", clock_off(files, true));
     run("clock Off, library detour holds position and order", clock_off(files, false));
     return failures ? 1 : 0;

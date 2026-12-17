@@ -29,6 +29,7 @@ struct YtTrack {
     std::string title;
     std::string artist;    // channel, without " - Topic"
     double duration = 0;   // seconds, 0 = unknown
+    std::string album;     // empty = unknown (YouTube); Plex gives it
 };
 
 struct YtConfig {
