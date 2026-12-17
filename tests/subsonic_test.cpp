@@ -138,7 +138,7 @@ Response error(int code)
 }
 std::string song(const std::string& id, const std::string& suffix = "mp3", const std::string& more = {})
 {
-    return R"({"id":")" + id + R"(","title":"Song )" + id + R"(","artist":"Band","duration":61,"suffix":")" + suffix + "\"" + more + "}";
+    return R"({"id":")" + id + R"(","title":"Song )" + id + R"(","artist":"Band","album":"Record )" + id + R"(","duration":61,"suffix":")" + suffix + "\"" + more + "}";
 }
 std::string mp3() { return std::string("\xFF\xFB\x90\x00", 4) + std::string(400, 'm'); }
 std::string ogg(const char* codec) { return "OggS" + std::string(24, '\0') + codec + std::string(60, '\0'); }
@@ -310,6 +310,7 @@ void songs()
     const auto t = x.lists.got.at(0).tracks;
     CHECK(t.size() == 9);
     if (t.size() != 9) return;
+    CHECK(t[0].album == "Record aB" && t[0].artist == "Band");
     CHECK(fm::server_songs(t[0].id) == &fm::subsonic_songs() && !fm::server_songs("dQw4w9WgXcQ") && fm::server_songs("plex-1") == &fm::plex_songs());
 
     // Ids that differ only in upper and lower case are different files.
@@ -474,6 +475,7 @@ void remembered_lists()
             for (size_t i = 0; i < 4; ++i) {
                 CHECK(x.lists.got[i].index == first[i].index && x.lists.got[i].key == first[i].key);
                 CHECK(x.lists.got[i].tracks.size() == first[i].tracks.size() && x.lists.got[i].tracks[0].id == first[i].tracks[0].id);
+                CHECK(!first[i].tracks[0].album.empty() && x.lists.got[i].tracks[0].album == first[i].tracks[0].album);
             }
     }
 

@@ -83,6 +83,7 @@ struct Song {
     std::string ext;      // ".mp3", ".flac", ... ; empty = have the server convert it to MP3
     std::string title, artist;
     double duration = 0;
+    std::string album;    // for other mods browsing the radio (remote_control.hpp)
 };
 
 // What a track id stands for, to download it.
@@ -260,6 +261,7 @@ std::vector<Song> songs_from(const std::vector<const Json*>& list)
         song.artist = text(*s, "displayArtist");
         if (song.artist.empty()) song.artist = text(*s, "artist");
         song.duration = s->n("duration");
+        song.album = text(*s, "album");
         out.push_back(std::move(song));
     }
     return out;
@@ -282,6 +284,7 @@ std::vector<YtTrack> tracks_for(const std::vector<Song>& songs)
         t.title = s.title;
         t.artist = s.artist;
         t.duration = s.duration;
+        t.album = s.album;
         g_info[t.id] = Info{s.id, s.ext, s.artist.empty() ? s.title : s.artist + " - " + s.title};
         out.push_back(std::move(t));
     }
@@ -472,7 +475,7 @@ std::string quote(const std::string& s)
 
 bool save_lists(const Lists& r)
 {
-    std::string o = "{\"version\":1,\"owner\":" + quote(lists_owner()) + ",\"stamp\":" + quote(r.stamp) +
+    std::string o = "{\"version\":2,\"owner\":" + quote(lists_owner()) + ",\"stamp\":" + quote(r.stamp) +
                     ",\"library_day\":" + std::to_string(r.library_day) + ",\"lists\":[";
     for (size_t i = 0; i < r.lists.size(); ++i) {
         const List& l = r.lists[i];
@@ -483,7 +486,7 @@ bool save_lists(const Lists& r)
             char d[32];
             snprintf(d, sizeof d, "%.3f", s.duration);
             o += std::string(k ? "," : "") + "[" + quote(s.id) + "," + quote(s.ext) + "," + quote(s.title) + "," +
-                 quote(s.artist) + "," + d + "]";
+                 quote(s.artist) + "," + d + "," + quote(s.album) + "]";
         }
         o += "]}";
     }
@@ -510,7 +513,7 @@ bool load_lists(Lists& r)
     }
     Json root;
     JsonParser ps{body.data(), body.data() + body.size()};
-    if (body.empty() || !ps.value(root) || root.kind != Json::Obj || root.n("version") != 1 || root.s("owner") != lists_owner())
+    if (body.empty() || !ps.value(root) || root.kind != Json::Obj || root.n("version") != 2 || root.s("owner") != lists_owner())
         return false;
     r.stamp = root.s("stamp");
     r.library_day = (long long)root.n("library_day");
@@ -518,8 +521,8 @@ bool load_lists(Lists& r)
         List one{l->s("key"), l->s("name"), l->s("changed"), {}};
         if (const Json* songs = l->get("songs"); songs && songs->kind == Json::Arr)
             for (const Json& s : songs->arr) {
-                if (s.kind != Json::Arr || s.arr.size() != 5 || s.arr[0].kind != Json::Str || s.arr[0].str.empty()) continue;
-                one.songs.push_back(Song{s.arr[0].str, s.arr[1].str, s.arr[2].str, s.arr[3].str, s.arr[4].num});
+                if (s.kind != Json::Arr || s.arr.size() != 6 || s.arr[0].kind != Json::Str || s.arr[0].str.empty()) continue;
+                one.songs.push_back(Song{s.arr[0].str, s.arr[1].str, s.arr[2].str, s.arr[3].str, s.arr[4].num, s.arr[5].str});
             }
         if (!one.key.empty() && !one.songs.empty()) r.lists.push_back(std::move(one));
     }
@@ -532,7 +535,7 @@ std::string fingerprint(const std::vector<Song>& songs)
     for (const Song& s : songs) {
         char d[32];
         snprintf(d, sizeof d, "%.3f", s.duration);
-        all += s.id + '\x1f' + s.ext + '\x1f' + s.title + '\x1f' + s.artist + '\x1f' + d + '\x1e';
+        all += s.id + '\x1f' + s.ext + '\x1f' + s.title + '\x1f' + s.artist + '\x1f' + d + '\x1f' + s.album + '\x1e';
     }
     return md5(all) + ":" + std::to_string(songs.size());
 }
