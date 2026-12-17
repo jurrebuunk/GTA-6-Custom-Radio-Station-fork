@@ -19,6 +19,7 @@
 //   radio.log     this plugin's log (also mirrored into vise.log)
 
 #include "custom_logo.hpp"
+#include "logo_off.hpp"
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
@@ -312,6 +313,7 @@ const char kDefaultIni[] =
     "station_icon=-1\n"
     "; your own logo for Custom: a picture with this name in this folder (PNG, JPG, BMP, ...; square,\n"
     "; best 256x256). Leave custom_logo empty for the game icon without artwork.\n"
+    "; Add <name>-off.png (logo-off.png) to show it while Custom isn't the station that plays (VISE 0.4+).\n"
     "custom_logo=logo.png\n"
     "; silence the car's own radio while Custom is on\n"
     "mute_game_radio=1\n"
@@ -2240,6 +2242,7 @@ void VISE_CALL on_tick(void*, double dt)
     check_youtube_txt();
     take_added_youtube();
     take_added_plex();
+    fm::logo_off_tick(dt, !(g_custom_live || g_custom_here));
     // The music folder got its first songs and Custom had no Local Music source: add it.
     if (!g_has_local && g_local_songs.load()) {
         fm::Station local;
@@ -3360,6 +3363,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
             fm::wheel_set_icon_slot(-1);
             fm::custom_logo_start(&logf, bundled ? std::wstring{} : logo);
             logf("logo: using %s as Custom's logo", bundled ? "bundled CUSTOM artwork" : g_cfg.custom_logo.c_str());
+            // "<logo>-off.png" beside it: the wheel shows that while Custom isn't the station that plays.
+            if (const std::wstring off = fm::logo_off_file(logo); !off.empty()) {
+                fm::logo_off_start(&logf, off);
+                logf("logo: %s shows while Custom isn't tuned in", narrow(off.substr(off.find_last_of(L"\\/") + 1)).c_str());
+            }
         }
     }
 
@@ -3399,6 +3407,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     g_lyrics.stop();
     fm::yt_stop();
     fm::plex_stop();
+    fm::logo_off_stop();
     fm::custom_logo_stop();
     fm::radio_objects_uninstall();
     fm::world_mix_uninstall();

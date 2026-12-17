@@ -593,6 +593,14 @@ int wmain(int argc, wchar_t **argv) {
         save_option(*fm::menu::field("level_songs"),"1","0").empty() && !fm::level_track_config().on;
     fm::level_stop(); REQUIRE(level_saved);
     REQUIRE(check_spotify_live(root)==0);
+    // The off logo: "<logo>-off.png" beside the logo, only while it is there.
+    REQUIRE(fm::logo_off_file((root / L"logo.png").wstring()).empty());
+    put(root / L"logo-off.png", "png");
+    REQUIRE(fm::logo_off_file((root / L"logo.png").wstring()) == (root / L"logo-off.png").wstring());
+    put(root / L"art.v2-off.png", "png");
+    REQUIRE(fm::logo_off_file((root / L"art.v2.jpg").wstring()) == (root / L"art.v2-off.png").wstring());
+    fs::remove(root / L"logo-off.png");
+    fs::remove(root / L"art.v2-off.png");
     std::cout << "PASS: menu navigation, cancel, v1.6.1 settings migration, Now Playing, stable sources, "
                  "clipboard/file YouTube edits, stale completions, empty library, no network.\n";
     return 0;

@@ -185,6 +185,8 @@ More options are in `radio.ini` (restart after editing):
 
 The **CUSTOM** artwork is built in. Put a square `logo.png` (ideally 256 × 256) beside `radio.ini` and restart to use your own. To restore the artwork, move your image out, keep `custom_logo=logo.png` and `station_icon=-1`, then restart. Leave `custom_logo=` empty to use the game's icon instead.
 
+Add a second picture with `-off` in its name, `logo-off.png` beside `logo.png`, and the wheel shows it while Custom isn't the station that plays: with the radio off or on another station. Custom's own logo comes back when you tune in. Use it for a "not connected" or greyed-out look. It is cut square from the middle, so use a square picture without transparent corners. Needs VISE 0.4 or later.
+
 ### Fonts and button icons
 
 Open `radio-menu-theme` in the radio folder. Replace `body.ttf` or `heading.ttf`, or swap individual PNGs in `prompts` using the [same filenames](src/menu_prompts.hpp). Restart the game. The installer fills in missing files without replacing your overrides. The fonts aren't installed in Windows. If the theme doesn't load, the mod has fallback fonts and button graphics.

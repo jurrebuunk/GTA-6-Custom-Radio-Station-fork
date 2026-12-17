@@ -325,6 +325,11 @@ radio.ini and restart to use your own. To restore the artwork, move your image
 out, keep custom_logo=logo.png and station_icon=-1, then restart. Leave
 custom_logo= empty to use the game's icon instead.
 
+Add logo-off.png beside logo.png (the logo's name with -off) and the wheel shows
+it while Custom isn't the station that plays: with the radio off or on another
+station. Use a square picture without transparent corners. Needs VISE 0.4 or
+later.
+
 Fonts and button icons
 ~~~~~~~~~~~~~~~~~~~~~~
 

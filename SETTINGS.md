@@ -54,7 +54,7 @@ Own-player settings apply only when the mod plays audio itself. When game audio 
 | `station_name` | Settings | `Custom` | Changes the name of Custom on the radio wheel. Requires the mod's custom station text. Reopen the radio wheel to see the new name. |
 | `custom_text` | INI only | `1` | Gives Custom its own name and song text on the radio wheel. |
 | `station_icon` | INI only | `-1` | Fallback game icon: -1 uses the hidden Thrillbilly slot, 0 the legacy icon and 1-22 a numbered station. The default CUSTOM artwork uses the hidden slot. |
-| `custom_logo` | INI only | `logo.png` | Your image in the radio folder takes priority. With no `logo.png`, the default and legacy slot use the CUSTOM image embedded in the plugin. Leave this setting empty for a game icon only. Loaded at startup. |
+| `custom_logo` | INI only | `logo.png` | Your image in the radio folder takes priority. With no `logo.png`, the default and legacy slot use the CUSTOM image embedded in the plugin. Leave this setting empty for a game icon only. A `logo-off.png` (the logo's name with `-off`) beside it shows while Custom isn't the station that plays (VISE 0.4+). Loaded at startup. |
 | `song_lines` | Settings | `1` | Shows the song title and artist under the station name on the wheel. Requires custom station text. Reopen the wheel to see the change. |
 | `show_song` | INI only | `1` | Allows song information in the main label via the wheel text template. |
 | `wheel_text` | INI only | `"{station}"` | Formats the main wheel label with station name, song or artist. Use `{station}`, `{title}`, `{artist}`, `{song}` and `~n~` for a line break. |
