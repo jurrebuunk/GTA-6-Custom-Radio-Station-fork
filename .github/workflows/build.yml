@@ -74,7 +74,7 @@ jobs:
       - name: Build
         run: cmake --build build/mod --config Release --parallel 4
 
-      - name: MP4 decoding and radio menu tests
+      - name: MP4 decoding, Subsonic and radio menu tests
         run: |
           cmake -S tests -B build/tests -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -82,6 +82,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_tests.exe tests/data
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/tests/Release/gta6cr_subsonic_tests.exe "$env:RUNNER_TEMP/subsonic-$([guid]::NewGuid())"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_menu_tests.exe package/plugins/gta6-custom-radio/radio.ini
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_switch_raster.exe

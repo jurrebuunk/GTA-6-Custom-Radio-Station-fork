@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "youtube.hpp"   // YtTrack, LogFn
+#include "server_music.hpp"
 
 namespace fm {
 
@@ -29,11 +29,6 @@ void plex_start(LogFn log, const PlexConfig& cfg, std::vector<std::string> wante
 void plex_stop();
 
 // Plex songs share YouTube's track list type; their ids start with "plex-".
-inline bool plex_track(const std::string& id) { return id.rfind("plex-", 0) == 0; }
-bool plex_cached(const std::string& id, std::wstring& path);   // downloaded already
-bool plex_downloading(const std::string& id);                  // being downloaded, or waits its turn
-bool plex_failed(const std::string& id);                       // its download failed
-void plex_prefetch(const std::vector<std::string>& ids);       // queue songs for download
-void plex_fetch_now(const std::string& id);                    // download this one first
+SongCache& plex_songs();
 
 } // namespace fm

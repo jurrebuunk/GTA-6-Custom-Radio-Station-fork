@@ -1,6 +1,7 @@
 // Tests the real decoder and worker. Replace the waveOut endpoint (CI need not have speakers)
-// and resolve a fixture Plex ID to a local WAV; no external players or downloaders are started.
+// and have a server's song cache "download" a local WAV; no external players or downloaders are started.
 #include "../src/radio_engine.hpp"
+#include "../src/server_music.hpp"
 #include <windows.h>
 #include <mmsystem.h>
 #include <chrono>
@@ -25,13 +26,13 @@ MMRESULT test_write(HWAVEOUT, WAVEHDR* hdr, UINT) {
 }
 }
 namespace fm {
-std::wstring fixture_audio;
-bool test_plex_cached(const std::string&, std::wstring& path) {
-    path = fixture_audio;
-    return true;
+SongCache fixture_plex("plex-"), fixture_subsonic("subsonic-");
+SongCache* test_server_songs(const std::string& id) {
+    for (SongCache* c : {&fixture_plex, &fixture_subsonic}) if (c->owns(id)) return c;
+    return nullptr;
 }
 }
-#define plex_cached test_plex_cached
+#define server_songs test_server_songs
 #define waveOutOpen test_open
 #define waveOutClose test_device
 #define waveOutPause test_device
@@ -115,10 +116,10 @@ bool remove_current(const std::vector<std::wstring>& files, const std::wstring& 
     CHECK(f.hear(scenario == 1 ? "A" : "B"));
     return true;
 }
-bool remote_refresh(const std::vector<std::wstring>& files) {
+bool remote_refresh(const std::vector<std::wstring>& files, const std::string& server) {
     Fixture f(files);
     CHECK(f.hear("A", 0.1));
-    std::vector<fm::YtTrack> list = {{"plex-a","Remote A","",12}, {"plex-b","Remote B","",12}};
+    std::vector<fm::YtTrack> list = {{server + "a","Remote A","",12}, {server + "b","Remote B","",12}};
     f.engine.set_tracks(2, list);
     f.engine.prev_station();
     CHECK(f.hear("Remote A"));
@@ -126,8 +127,22 @@ bool remote_refresh(const std::vector<std::wstring>& files) {
     CHECK(other == 3);
     f.engine.set_tracks(other, {});
     f.engine.next_track(); CHECK(f.hear("Remote B"));
-    f.engine.set_tracks(2, {{"plex-c","Remote C","",12}});
+    f.engine.set_tracks(2, {{server + "c","Remote C","",12}});
     f.engine.next_track(); CHECK(f.hear("Remote C"));
+    return true;
+}
+// Songs the server can't give are passed over, and seeking works in the ones it can.
+bool server_trouble(const std::vector<std::wstring>& files) {
+    Fixture f(files);
+    f.engine.set_tracks(2, {{"subsonic-a","Remote A","Band",12}, {"subsonic-broken","Broken","",12}, {"subsonic-b","Remote B","",12}});
+    f.engine.prev_station();
+    CHECK(f.hear("Remote A", 0.1));
+    CHECK(f.engine.now_playing().artist == "Band" && f.engine.now_playing().len_s == 12);
+    f.engine.seek_by(5000); CHECK(f.hear("Remote A", 4.5));
+    f.engine.next_track(); CHECK(f.hear("Remote B"));
+    f.engine.set_tracks(2, {{"subsonic-broken","Broken","",12}});
+    f.engine.next_track(); f.pump(300ms);
+    f.engine.next_station(); CHECK(f.hear("A"));   // nothing playable there: other sources still work
     return true;
 }
 bool clock_off(const std::vector<std::wstring>& files, bool spotify) {
@@ -184,7 +199,12 @@ int wmain(int argc, wchar_t** argv) {
         write_silence(root / name); files.push_back((root / name).wstring());
     }
     auto added = (root / L"0.wav").wstring(); write_silence(added);
-    fm::fixture_audio = files[0];
+    const auto download = [&](const std::string& id, const std::wstring& to) -> std::string {
+        std::error_code ec;
+        return id.ends_with("broken") || !fs::copy_file(files[0], to, ec) ? "" : ".wav";
+    };
+    fm::fixture_plex.start(silent, (root / L"plex").wstring(), 256, download);
+    fm::fixture_subsonic.start(silent, (root / L"subsonic").wstring(), 256, download);
     int failures = 0;
     auto run = [&](const char* name, bool pass) {
         std::cout << ' ' << name << (pass ? ": PASS\n" : ": FAIL\n"); failures += !pass;
@@ -197,8 +217,12 @@ int wmain(int argc, wchar_t** argv) {
     run("Spotify detour", detour(files, false, false));
     run("paused Spotify detour", detour(files, true, false));
     run("Spotify detour across track end", detour(files, false, true));
-    run("current versus unrelated remote playlist refresh", remote_refresh(files));
+    run("current versus unrelated remote playlist refresh", remote_refresh(files, "plex-"));
+    run("the same with Subsonic", remote_refresh(files, "subsonic-"));
+    run("Subsonic songs that can't be had", server_trouble(files));
     run("clock Off, Spotify detour holds position and order", clock_off(files, true));
     run("clock Off, library detour holds position and order", clock_off(files, false));
+    fm::fixture_plex.stop();
+    fm::fixture_subsonic.stop();
     return failures ? 1 : 0;
 }
