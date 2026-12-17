@@ -26,12 +26,15 @@ struct Station {
     std::string  url;    // empty = local music station
     bool youtube = false;   // url is a YouTube / YouTube Music link (songs come from set_tracks)
     int  media = 0;         // 1 = Spotify, 2 = Apple Music: an app / web player steered through Windows' media controls
+    bool in_order = false;  // its songs always play in their listed order (shuffle doesn't apply): an album or
+                            // playlist picked on the phone
 };
 
 struct NowPlaying {
     std::string text;     // "Artist - Title" (or the title / file name / stream title alone)
     std::string title;    // song title alone
     std::string artist;   // empty when the file has no artist tag
+    std::string id;       // the song's track id when it comes from a server or YouTube (YtTrack::id), else empty
     double pos_s = 0, len_s = 0;   // position / length of the current song in seconds (0 = unknown)
 };
 
@@ -52,6 +55,9 @@ public:
     }
     bool media_requested(int index) const { return index>=0 && requested_media_.load()==index; }
     bool select_station(int index); // restore a previously saved, now available source
+    // Switches to a song list source (YouTube, Plex, Subsonic, the phone's) and plays this song of it now (its
+    // track id), then goes on from there. A song that isn't in the list: the source plays as usual.
+    bool play_song(int index, const std::string& track_id);
     void next_station();
     void prev_station();
     void next_track();                // local music: next file; stream: next station
@@ -99,7 +105,8 @@ public:
 
 private:
     void worker();
-    void publish_title(const std::string& text, const std::string& song, const std::string& artist);
+    void publish_title(const std::string& text, const std::string& song, const std::string& artist,
+                       const std::string& id = {});
 
     mutable std::mutex title_mx_;
     NowPlaying np_;
@@ -119,6 +126,9 @@ private:
     std::mutex yt_mu_;
     using Playlist = std::shared_ptr<const std::vector<YtTrack>>;
     std::vector<Playlist> yt_;   // immutable per-station snapshots; null = loading, empty = failed
+    std::mutex want_mu_;
+    int want_station_ = -1;      // play_song: the source and song to play next
+    std::string want_id_;
     std::atomic<bool> shuffle_{true};
     std::atomic<bool> clock_on_{false};
     std::atomic<bool> clock_running_{false};

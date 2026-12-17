@@ -113,6 +113,24 @@ static int check_blockers(const fs::path& root) {
     remember_source();
     source_arrived(1,plex_id("44"));
     REQUIRE(g_engine.station_index()==0 && g_saved_id=="local");
+    // Subsonic: only a server that is on is waited for, and lists reach Custom on the tick.
+    subsonic_scope.clear();
+    g_saved_id="subsonic:server:list:1";
+    REQUIRE(initial_source(lists,true)==0 && pending_source.empty());
+    subsonic_scope="subsonic:server:";
+    g_saved_id=subsonic_id("playlist:7");
+    REQUIRE(g_saved_id!=plex_id("playlist:7") && initial_source(lists,true)==0 && pending_source==g_saved_id);
+    auto sink=server_list_sink("subsonic",{1,-1},subsonic_id);
+    sink(0,"Subsonic Library",{{"subsonic-a","A","",1}},"library");
+    sink(-1,"Empty",{},"playlist:6");
+    sink(1,"Mix",{{"subsonic-b","B","",1}},"playlist:7");
+    REQUIRE(g_engine.station_count()==3);
+    take_server_lists();
+    REQUIRE(source_ids[1]==subsonic_id("library") && g_engine.track_list_state(1)==1);
+    REQUIRE(g_engine.station_count()==4 && g_engine.station_name(3)==L"Mix");
+    REQUIRE(g_engine.station_index()==3 && pending_source.empty() && g_saved_id==subsonic_id("playlist:7"));
+    REQUIRE(g_engine.select_station(0));
+    remember_source();
     REQUIRE(g_engine.select_station(2) && !g_engine.media_requested(2));
     g_engine.request_media();
     REQUIRE(g_engine.media_requested(2));

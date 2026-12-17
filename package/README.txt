@@ -1,7 +1,7 @@
 GTA6 CUSTOM RADIO
 =================
 
-Play your own station in GTA VI. Use local music, YouTube playlists, Plex or
+Play your own station in GTA VI. Use local music, YouTube playlists, Plex, Subsonic or
 Spotify in a car or at a speaker.
 
 Rename your station and change controls in the pause menu. Use your own logo.
@@ -131,6 +131,51 @@ Custom downloads songs from your server as you play and fetches the next one
 ahead. Plex has a separate cache in cache\plex. Set its size in plex.txt with
 cache_mb (default 2048 MiB).
 
+Subsonic (Navidrome, Gonic and others)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start the game once, then open subsonic.ini in your radio folder. Fill in server=
+with the address and port you open in a browser, for example
+http://192.168.1.20:4533, and your username= and password=. Restart the game.
+
+Choose what to add to Custom:
+
+- library=1 adds Subsonic Library, all the music on the server.
+- shuffle=1 adds Subsonic Shuffle, 500 random songs chosen by the server each time
+  the game starts.
+- playlist=* adds every playlist as its own source. To choose some, use one
+  playlist=Name line for each. Leave it empty for none.
+- max_bitrate has the server convert songs above this many kbit/s to MP3
+  (32 to 320). 0 plays them as they are.
+- cache_mb limits the song cache in cache\subsonic (default 2048 MiB).
+- covers=1 downloads album covers into cache\covers. While a Subsonic song plays,
+  Custom's logo on the wheel shows its album cover (Show album cover in Settings,
+  song_cover in radio.ini; song_cover=0 always shows the logo). Needs VISE 0.4
+  or later.
+
+Phone app (optional): Jacked, a separate mod for phone-kit 0.3.0+, lists your
+Subsonic records, artists and playlists on the in-game phone and plays them on
+Custom's Phone source. It talks to this mod through VISE events and needs no
+login of its own. PlayStation controller buttons reach it through this mod.
+Search radio.log for "phone:" if it says the radio isn't answering.
+
+The mod remembers the lists in cache\subsonic-lists.json: at the next start Custom
+has them at once, also when the server is away. The library is read again only
+when the server's last scan changed (and at least once a day), a playlist only
+when it changed. The file holds song names and ids, never your login.
+
+The mod sends a token with each request, never the password itself, and keeps your
+login out of radio.log. The password is readable in subsonic.ini: keep that file
+private. Outside your home network, use an https:// address.
+
+If it doesn't play, search radio.log for "subsonic:". If the server is off, the mod
+tries again every 30 seconds. After a wrong username or password it stops until you
+restart.
+
+The server converts formats the mod can't play, such as Opus, to MP3. Gonic only
+does so for apps you've set up: in its web page, add an MP3 transcoding profile for
+the client GTA6CustomRadio.
+
 CONTROLS
 --------
 
@@ -161,9 +206,9 @@ DualSense, DualSense Edge and DualShock 4 work directly without DSX or DS4Window
 If your controller appears as an Xbox device, choose PlayStation under Appearance
 > Controller icons. This only changes the prompts.
 
-Previous song: For local, YouTube and Plex tracks, this restarts the current song
-once you're more than three seconds in. Press again near the beginning to go back
-a song. Spotify handles Previous itself.
+Previous song: For local, YouTube, Plex and Subsonic tracks, this restarts the
+current song once you're more than three seconds in. Press again near the
+beginning to go back a song. Spotify handles Previous itself.
 
 Seeking: With Custom playing, release the accelerator or brake before using the
 triggers. A light press or a keyboard step moves one second. A full press moves
@@ -189,8 +234,9 @@ Match the other stations' volume
   separately.
 
 Play songs in order
-  Turn off Playback > Shuffle for local, YouTube and Plex tracks. Spotify follows
-  if supported. The shuffle shortcut only changes the current session.
+  Turn off Playback > Shuffle for local, YouTube, Plex and Subsonic tracks.
+  Spotify follows if supported. The shuffle shortcut only changes the current
+  session.
 
 Resume where I left off when tuning back in
   Turn off Playback > Radio Clock. By default, track lists keep moving while
@@ -313,16 +359,17 @@ Frontier:
 Larp usually keeps its executable in bin. If vodka.exe is in the main folder, look
 for plugins right there.
 
-Back up music, removed-music, radio.ini, youtube.txt, plex.txt, logo.png and any
-custom theme files before moving installations.
+Back up music, removed-music, radio.ini, youtube.txt, plex.txt, subsonic.ini,
+logo.png and any custom theme files before moving installations.
 
 Free up space or reset saved playback
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Close the game first.
 
-- cache holds downloaded YouTube songs and the separate cache\plex folder. Clear
-  only the cache you want to rebuild. The mod will download those songs again.
+- cache holds downloaded YouTube songs and the separate cache\plex and
+  cache\subsonic folders. Clear only the cache you want to rebuild. The mod will
+  download those songs again.
 - tools contains YouTube helpers. Missing tools download again if
   youtube_auto_download=1.
 - loudness.txt stores measurements. Deleting it makes the mod measure songs again.
@@ -353,7 +400,7 @@ FAQ
 ---
 
 Can I add music while playing? Yes. Add files to music or links under Sources >
-YouTube Links. Plex configuration changes need a restart.
+YouTube Links. Plex and Subsonic configuration changes need a restart.
 
 Can I use Spotify Free? Yes. The mod doesn't require Premium. Ads and Spotify's
 playback rules still apply.
@@ -444,7 +491,7 @@ executable.
 Report a problem with your runner, VISE and radio versions, the source, steps and
 symptoms. For cuts or crackling, include the track and approximate time. For
 missing or overlapping UI, include a screenshot and HUD size. Remove private
-details. Never post tokens or plex.txt.
+details. Never post tokens, plex.txt or subsonic.ini.
 
 KNOWN LIMITATIONS
 -----------------

@@ -19,6 +19,7 @@
 //   radio.log     this plugin's log (also mirrored into vise.log)
 
 #include "custom_logo.hpp"
+#include "cover_tile.hpp"
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
@@ -38,6 +39,8 @@
 #include "spotify_capture.hpp"
 #include "youtube.hpp"
 #include "plex.hpp"
+#include "subsonic.hpp"
+#include "phone_app.hpp"
 #include "spotify.hpp"
 #include "level.hpp"
 
@@ -47,6 +50,7 @@
 #include <xinput.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bitset>
 #include <cmath>
 #include <cstdarg>
@@ -129,6 +133,7 @@ struct Config {
     bool custom_text = true;
     int  station_icon = -1;
     std::string custom_logo = "logo.png";   // picture in the data folder; shown as Custom's logo if it exists
+    bool song_cover = true;                 // the playing song's album cover in place of the logo (Subsonic)
     bool mute_game_radio = true;
     bool shuffle = true;
     bool radio_clock = true;
@@ -260,6 +265,8 @@ const char kDefaultIni[] =
     "; your own logo for Custom: a picture with this name in this folder (PNG, JPG, BMP, ...; square,\n"
     "; best 256x256). Leave custom_logo empty for the game icon without artwork.\n"
     "custom_logo=logo.png\n"
+    "; 1 = while a Subsonic song plays, the logo shows its album cover (covers=1 in subsonic.ini; VISE 0.4+)\n"
+    "song_cover=1\n"
     "; silence the car's own radio while Custom is on\n"
     "mute_game_radio=1\n"
     "shuffle=1\n"
@@ -565,6 +572,7 @@ Config parse_config(const std::string& text)
         else if (k == "SILENCE_CLONE") c.silence_clone = atoi(v.c_str()) != 0;
         else if (k == "STATION_ICON") c.station_icon = atoi(v.c_str());
         else if (k == "CUSTOM_LOGO") c.custom_logo = v;
+        else if (k == "SONG_COVER") c.song_cover = atoi(v.c_str()) != 0;
         else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
         else if (k == "SHUFFLE") c.shuffle = atoi(v.c_str()) != 0;
         else if (k == "RADIO_CLOCK") c.radio_clock = atoi(v.c_str()) != 0;
@@ -856,7 +864,7 @@ bool g_last_custom = false;            // the player's last radio choice was Cus
 std::string g_saved_source;            // legacy name + position for older profiles
 std::string g_saved_id, pending_source;
 std::array<std::string,fm::RadioEngine::kMaxStations> source_ids; // game tick owns these
-std::string plex_scope;
+std::string plex_scope, subsonic_scope;   // empty = off
 
 // Persist opaque keys, not network addresses, credentials or link query parameters.
 static std::string source_key(const char* prefix, const std::string& value) {
@@ -865,7 +873,14 @@ static std::string source_key(const char* prefix, const std::string& value) {
     return prefix+std::to_string(h);
 }
 static std::string youtube_id(const std::string& url) { return source_key("yt:", youtube_key(url)); }
-static std::string plex_id(const std::string& key) { return plex_scope+source_key("list:",key); }
+static std::string server_list_id(const std::string& scope, const std::string& key) { return scope+source_key("list:",key); }
+static std::string plex_id(const std::string& key) { return server_list_id(plex_scope,key); }
+static std::string subsonic_id(const std::string& key) { return server_list_id(subsonic_scope,key); }
+// A source of a music server that is on: its list may still have to be read.
+static bool server_source(const std::string& id) {
+    return (!plex_scope.empty() && id.starts_with(plex_scope)) ||
+           (!subsonic_scope.empty() && id.starts_with(subsonic_scope));
+}
 
 int g_saved_station = -1;              // Custom's source (Local Music / stream index)
 bool g_restore_pending = true;         // tune back to Custom after a load
@@ -980,6 +995,7 @@ double g_vol_repeat = 0.0;
 int g_radio_on_last = -1;
 
 bool g_pad_sony = false, g_pad_xinput = false;   // controllers seen in the last poll
+uint16_t g_pad_direct = 0;   // buttons only this plugin reads (PlayStation / SDL pads), not XInput
 struct PadPromptFamily {
     WORD prev_sony=0, prev_xbox=0, pending_mirror=0;
     bool xbox=false;
@@ -1121,6 +1137,7 @@ void poll_pad()
         g_rt=std::max(g_rt,srt);
     }
     g_pad_now=b|xb;
+    g_pad_direct=b&~xb;
     g_pad_prompts.update(b,xb,g_pad_sony,g_pad_xinput);
 }
 
@@ -1279,13 +1296,13 @@ fm::RadioEngine g_engine;
 
 // Prefer provider identity. Older state files have only a name and index; keep
 // the indexed match when two sources have the same name, never the last match.
-static int initial_source(const std::vector<fm::Station>& stations, bool wait_plex) {
+static int initial_source(const std::vector<fm::Station>& stations, bool wait_servers) {
     pending_source.clear();
     const int n=int(stations.size());
     const bool in_range=g_saved_station>=0 && g_saved_station<n;
     if(!g_saved_id.empty()){
         for(int i=0;i<n;++i) if(source_ids[i]==g_saved_id) return i;
-        if((wait_plex && g_saved_id.starts_with(plex_scope)) || g_saved_id=="local")
+        if((wait_servers && server_source(g_saved_id)) || g_saved_id=="local")
             pending_source=g_saved_id;
     } else {
         if(g_saved_source.empty() && !in_range)return 0;
@@ -1293,7 +1310,7 @@ static int initial_source(const std::vector<fm::Station>& stations, bool wait_pl
             return g_saved_station;
         for(int i=0;i<n;++i)
             if(!g_saved_source.empty() && narrow(stations[i].name)==g_saved_source)return i;
-        if(wait_plex && !g_saved_source.empty())pending_source="legacy:"+g_saved_source;
+        if(wait_servers && !g_saved_source.empty())pending_source="legacy:"+g_saved_source;
         else if(in_range)return g_saved_station;
     }
     // A missing playlist should not implicitly choose an external app.
@@ -1322,7 +1339,7 @@ static void source_arrived(int i,const std::string& id) {
         if(pending_source!=id && pending_source!="legacy:"+narrow(g_engine.station_name(i)))return;
         if(g_engine.select_station(i))remember_source();
     } else if(i==g_engine.station_index() && g_saved_id!=id) {
-        // A named Plex entry was resolved to its permanent server playlist key.
+        // A named Plex or Subsonic entry was resolved to its permanent server playlist key.
         remember_source();
     }
 }
@@ -1711,44 +1728,97 @@ void check_youtube_txt()
     if (reload_youtube_txt()) g_yt_txt_time = t;
 }
 
-// ---- Plex playlists found on the server ("*" in plex.txt) -----------------------------------------
-struct PlexAdded {
-    int slot;
-    std::string name,key;
+// ---- lists read from a music server (Plex, Subsonic): songs of a source, or a new source ("*") -------
+struct ServerList {
+    const char* server;   // "plex" or "subsonic"
+    int slot;             // its source, or -1 = a playlist to add
+    std::string name, id;
     std::vector<fm::YtTrack> tracks;
 };
-std::mutex g_plex_added_mu;
-std::vector<PlexAdded> g_plex_added;   // read by Plex's thread, added to Custom on the next tick
-bool g_plex_full_told = false;
+std::mutex g_server_lists_mu;
+std::vector<ServerList> g_server_lists;   // put in by the server's thread, taken to Custom on the next tick
+bool g_server_full_told = false;
 
-void take_added_plex()
+// on_list for a server's start function. slots: per source asked for, its station or -1.
+template <typename Id>
+auto server_list_sink(const char* server, std::vector<int> slots, Id make_id)
 {
-    std::vector<PlexAdded> done;
+    return [server, slots = std::move(slots), make_id](int i, std::string name, std::vector<fm::YtTrack> t, std::string key) {
+        const int slot = i >= 0 && i < (int)slots.size() ? slots[i] : -1;
+        if (slot < 0 && t.empty()) return;
+        std::lock_guard<std::mutex> lk(g_server_lists_mu);
+        g_server_lists.push_back({server, slot, std::move(name), key.empty() ? std::string() : make_id(key), std::move(t)});
+    };
+}
+
+void take_server_lists()
+{
+    std::vector<ServerList> done;
     {
-        std::lock_guard<std::mutex> lk(g_plex_added_mu);
-        done.swap(g_plex_added);
+        std::lock_guard<std::mutex> lk(g_server_lists_mu);
+        done.swap(g_server_lists);
     }
     for (auto& a : done) {
+        if(a.slot<0 && !a.id.empty()){
+            // A server playlist that is already a source (from the server's cached lists, now read again).
+            const int n=std::min<int>((int)g_engine.station_count(),(int)source_ids.size());
+            for(int j=0;j<n;++j)
+                if(source_ids[j]==a.id){ a.slot=j; break; }
+        }
         if(a.slot>=0){
             g_engine.set_tracks(a.slot,std::move(a.tracks));
-            if(!a.key.empty())source_arrived(a.slot,plex_id(a.key));
+            if(!a.id.empty())source_arrived(a.slot,a.id);
             continue;
         }
         fm::Station s;
-        s.name = widen(a.name.empty() ? std::string("Plex") : a.name);
-        s.url = "plex:" + a.name;
+        s.name = widen(a.name.empty() ? std::string("Playlist") : a.name);
+        s.url = std::string(a.server) + ":" + a.name;
         s.youtube = true;
         const int i = can_add_nonlocal_source() ? g_engine.add_station(s) : -1;
         if (i < 0) {
-            if (!g_plex_full_told) logf("plex: Custom has as many music sources as it can take; '%s' and later ones left out", a.name.c_str());
-            g_plex_full_told = true;
+            if (!g_server_full_told) logf("%s: Custom has as many music sources as it can take; '%s' and later ones left out", a.server, a.name.c_str());
+            g_server_full_told = true;
             continue;
         }
         const size_t n = a.tracks.size();
         g_engine.set_tracks(i, std::move(a.tracks));
-        source_arrived(i,plex_id(a.key));
-        logf("plex: '%s' is now a source on Custom (%zu songs)", a.name.c_str(), n);
+        source_arrived(i,a.id);
+        logf("%s: '%s' is now a source on Custom (%zu songs)", a.server, a.name.c_str(), n);
     }
+}
+
+// The album cover of the song that plays, as Custom's logo on the wheel (cover_tile.hpp), while Custom is tuned
+// in. With the radio off or on another station: "<logo>-off.png" next to the logo if there is one (e.g. Bluetooth
+// not connected), else the logo. Only Subsonic songs have a cover.
+bool g_cover_tile = false;   // started: Custom has its own logo slot
+std::wstring g_logo_off;     // the picture for Custom not tuned in; empty = none
+void cover_tick(double dt)
+{
+    if (!g_cover_tile) return;
+    static unsigned seq = ~0u;
+    static std::string id;
+    static std::wstring picture;
+    static double again = 0;
+    if (const unsigned s = g_engine.now_playing_seq(); s != seq) {
+        seq = s;
+        id = g_engine.now_playing().id;
+        picture.clear();
+        again = 0;
+    }
+    if (!(g_custom_live || g_custom_here)) {
+        fm::cover_tile_tick(dt, g_logo_off);
+        picture.clear();
+        again = 0;
+        return;
+    }
+    if (!g_cfg.song_cover || !fm::subsonic_songs().owns(id)) {
+        picture.clear();
+        again = 0;
+    } else if (picture.empty() && (again -= dt) <= 0) {
+        again = 0.5;   // still downloading: look again in a moment
+        fm::subsonic_cover(id, picture);
+    }
+    fm::cover_tile_tick(dt, picture);
 }
 
 void announce()
@@ -1756,6 +1826,177 @@ void announce()
     const int i = g_engine.station_index();
     logf("custom-radio: station %d/%d: %s (volume %d)", g_engine.visible_pos(i) + 1, g_engine.visible_count(),
          narrow(g_engine.station_name(i)).c_str(), g_engine.volume());
+}
+
+// ---- the Bluetooth phone app (a separate phone-kit mod; see phone_app.hpp) ----
+// What you pick on the phone plays on Custom's Phone source, added the first time, in the order picked.
+int g_phone_station = -1;
+std::string g_phone_name;   // what plays on it: the album or playlist picked on the phone
+
+class RadioPlayer : public fm::phone::Player {
+public:
+    fm::phone::Now now() override
+    {
+        fm::phone::Now n;
+        if (!g_engine_started) return n;
+        const fm::NowPlaying np = g_engine.now_playing();
+        const int i = g_engine.station_index();
+        n.title = np.title.empty() ? np.text : np.title;
+        n.artist = np.artist;
+        n.track_id = np.id;
+        n.pos_s = np.pos_s;
+        n.len_s = np.len_s;
+        n.source = i == g_phone_station ? g_phone_name : narrow(g_engine.station_name(i));
+        n.playing = !g_user_paused;
+        n.heard = g_custom_live;   // "Jacked in": in a vehicle with its radio on the station, not just near one
+        return n;
+    }
+    bool queue(const std::string& name, std::vector<fm::YtTrack> songs, const std::string& start) override
+    {
+        if (!g_engine_started || songs.empty()) return false;
+        if (g_phone_station < 0) {
+            fm::Station s;
+            s.name = L"Phone";
+            s.url = "phone:";
+            s.youtube = true;
+            s.in_order = true;
+            g_phone_station = can_add_nonlocal_source() ? g_engine.add_station(s) : -1;
+            if (g_phone_station < 0) return false;
+            source_ids[g_phone_station] = "phone";
+            logf("phone: the Phone source is on Custom (what you pick in the Bluetooth app)");
+        }
+        const std::string first = start.empty() ? songs[0].id : start;
+        logf("phone: playing '%s' (%zu songs)", name.c_str(), songs.size());
+        g_phone_name = name;
+        g_engine.set_tracks(g_phone_station, std::move(songs));
+        g_engine.play_song(g_phone_station, first);
+        resume_after_pause("picked on the phone");
+        g_source_ms = GetTickCount64();
+        return true;
+    }
+    bool control(const std::string& what) override
+    {
+        if (!g_engine_started) return false;
+        if (what == "next") g_engine.next_track();
+        else if (what == "prev") g_engine.prev_track();
+        else if (g_user_paused) resume_after_pause("play on the phone");
+        else { g_user_paused = true; logf("custom-radio: paused (on the phone)"); }
+        return true;
+    }
+};
+RadioPlayer g_phone_player;
+
+// VISE's host event bus (ABI 1.3, VISE 0.5): phone-kit sends the app's calls as "phone_kit.call" and takes the
+// answers as "phone_kit.reply". The SDK this builds with may be older: the table is read by its documented
+// offsets (vise.h of VISE 0.5.2; the table only grows at its end).
+using SubscribeEvent = vise_status_t (VISE_CALL*)(void*, vise_str_view_t, void (VISE_CALL*)(void*, vise_str_view_t, vise_str_view_t),
+                                                  void*, vise_handle_t*);
+using UnsubscribeEvent = vise_status_t (VISE_CALL*)(void*, vise_handle_t);
+using EmitEvent = vise_status_t (VISE_CALL*)(void*, vise_str_view_t, vise_str_view_t, uint32_t);
+constexpr size_t kSubscribeAt = 104, kUnsubscribeAt = 112, kEmitAt = 120;
+const vise_host_api_v1* g_events_host = nullptr;
+vise_handle_t g_phone_sub{};
+bool g_phone_told = false;
+
+template <typename Fn>
+Fn host_slot(const vise_host_api_v1* h, size_t at)
+{
+    if (!h || h->abi_major != 1 || h->abi_minor < 3 || h->size < at + sizeof(void*)) return nullptr;
+    Fn f;
+    memcpy(&f, (const char*)h + at, sizeof f);
+    return f;
+}
+
+void VISE_CALL on_phone_call(void*, vise_str_view_t, vise_str_view_t payload)
+{
+    using fm::json::Json;
+    Json m;
+    fm::json::JsonParser ps{payload.data, payload.data + payload.len};
+    if (!payload.len || !ps.value(m) || m.kind != Json::Obj || m.s("app") != "bluetooth") return;
+    const Json* id = m.get("id");
+    const std::string fn = m.s("fn");
+    if (!id || id->kind != Json::Num || fn.rfind("bt.", 0) != 0) return;
+    if (!g_phone_told) { g_phone_told = true; logf("phone: the Bluetooth app is talking to the radio"); }
+    static const Json none{Json::Arr};
+    const Json* args = m.get("args");
+    const fm::phone::Answer a = fm::phone::answer(g_phone_player, fn, args && args->kind == Json::Arr ? *args : none);
+    char head[64];
+    snprintf(head, sizeof head, "{\"id\":%.0f,\"ok\":%s,\"v\":", id->num, a.ok ? "true" : "false");
+    const std::string reply = head + a.json + "}";
+    if (const auto emit = host_slot<EmitEvent>(g_events_host, kEmitAt))
+        emit(g_events_host->ctx, {"phone_kit.reply", 15}, {reply.data(), reply.size()}, 1u /* deferred */);
+}
+
+// phone-kit reads only XInput pads (vise.input.pad_*). While the Bluetooth app is open, buttons of a pad only
+// this plugin reads (a PlayStation controller without DSX / DS4Windows) go to the app as phone-kit's own
+// {"t":"pad"} lines, held d-pad buttons repeating like phone-kit's. A button XInput also sees is left to it.
+std::atomic<bool> g_phone_open{false};
+vise_handle_t g_phone_host_sub{};
+
+void VISE_CALL on_phone_host(void*, vise_str_view_t, vise_str_view_t payload)
+{
+    const std::string_view m{payload.data, payload.len};
+    if (m.find("\"t\":\"open\"") != std::string_view::npos)
+        g_phone_open = m.find("\"app\":\"bluetooth\"") != std::string_view::npos;
+    else if (m.find("\"t\":\"close\"") != std::string_view::npos)
+        g_phone_open = false;
+}
+
+void phone_pad_tick()
+{
+    static uint16_t prev = 0;
+    static unsigned long long repeat_at[4] = {};
+    const uint16_t cur = g_pad_direct;
+    const auto emit = host_slot<EmitEvent>(g_events_host, kEmitAt);
+    if (!g_phone_open || !emit) { prev = cur; return; }   // a button held as the app opens is no press
+    static const struct { uint16_t bit; const char* name; } kButtons[] = {
+        {XINPUT_GAMEPAD_DPAD_UP, "up"}, {XINPUT_GAMEPAD_DPAD_DOWN, "down"}, {XINPUT_GAMEPAD_DPAD_LEFT, "left"},
+        {XINPUT_GAMEPAD_DPAD_RIGHT, "right"}, {XINPUT_GAMEPAD_A, "a"}, {XINPUT_GAMEPAD_B, "b"},
+        {XINPUT_GAMEPAD_X, "x"}, {XINPUT_GAMEPAD_Y, "y"}};
+    const auto now = GetTickCount64();
+    for (size_t i = 0; i < std::size(kButtons); ++i) {
+        const bool down = cur & kButtons[i].bit, was = prev & kButtons[i].bit;
+        bool repeat = false;
+        if (!down) continue;
+        if (was) {
+            if (i >= 4 || now < repeat_at[i]) continue;
+            repeat = true;
+            repeat_at[i] = now + 70;
+        } else if (i < 4) {
+            repeat_at[i] = now + 350;
+        }
+        char line[64];
+        const int n = snprintf(line, sizeof line, "{\"t\":\"pad\",\"b\":\"%s\"%s}", kButtons[i].name, repeat ? ",\"r\":true" : "");
+        emit(g_events_host->ctx, {"phone_kit.to_host", 17}, {line, (size_t)n}, 1u /* deferred */);
+    }
+    prev = cur;
+}
+
+void phone_start(const vise_host_api_v1* host)
+{
+    const auto sub = host_slot<SubscribeEvent>(host, kSubscribeAt);
+    if (!sub || !host_slot<EmitEvent>(host, kEmitAt)) {
+        logf("phone: this VISE has no event bus (VISE 0.5 or later): the Bluetooth phone app can't reach the radio");
+        return;
+    }
+    g_events_host = host;
+    if (sub(host->ctx, {"phone_kit.call", 14}, &on_phone_call, nullptr, &g_phone_sub) != VISE_OK) {
+        g_events_host = nullptr;
+        logf("phone: VISE refused the phone app's events");
+        return;
+    }
+    if (sub(host->ctx, {"phone_kit.to_host", 17}, &on_phone_host, nullptr, &g_phone_host_sub) != VISE_OK)
+        logf("phone: PlayStation controller buttons won't reach the phone app");
+}
+
+void phone_stop()
+{
+    if (const auto unsub = host_slot<UnsubscribeEvent>(g_events_host, kUnsubscribeAt)) {
+        unsub(g_events_host->ctx, g_phone_sub);
+        unsub(g_events_host->ctx, g_phone_host_sub);
+    }
+    g_phone_open = false;
+    g_events_host = nullptr;
 }
 
 int g_game_w = 0, g_game_h = 0;   // the game's output size (0 = unknown)
@@ -1812,6 +2053,7 @@ void VISE_CALL on_tick(void*, double dt)
     }
     const bool focused = game_focused();
     poll_pad();
+    phone_pad_tick();
 
     // Vehicle state through natives.
     vise::NativeHandle veh{};
@@ -1839,7 +2081,8 @@ void VISE_CALL on_tick(void*, double dt)
     const bool k_shuffle = (g_keys.pressed(g_cfg.key_shuffle, focused) || pad_combo(g_cfg.pad_shuffle)) && input;
     check_youtube_txt();
     take_added_youtube();
-    take_added_plex();
+    take_server_lists();
+    cover_tick(dt);
     // The music folder got its first songs and Custom had no Local Music source: add it.
     if (!g_has_local && g_local_songs.load()) {
         fm::Station local;
@@ -2709,6 +2952,29 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     } else if (!plex.cfg.server.empty() || !plex.cfg.token.empty()) {
         logf("plex: plex.txt needs both server= and token= filled in; Plex is off");
     }
+    // Subsonic (Navidrome, Gonic, ...): the same, from subsonic.ini.
+    write_text_if_missing(dir + L"\\subsonic.ini", fm::kDefaultSubsonicIni);
+    fm::SubsonicConfig subsonic;
+    if (std::string text; read_text(dir + L"\\subsonic.ini", text)) subsonic = fm::subsonic_parse(text);
+    // Covers are for Custom's logo on the wheel: not downloaded without it. song_cover=0 at the start keeps
+    // them downloading, so the setting can be turned on again in game.
+    subsonic.covers = subsonic.covers && g_cfg.wheel_mode && !g_cfg.custom_logo.empty();
+    const auto subsonic_wanted = fm::subsonic_sources(subsonic);
+    std::vector<int> subsonic_station;   // per subsonic_wanted entry: its station, or -1 ("*", or no room)
+    if (subsonic.on()) {
+        subsonic_scope=source_key("subsonic:",subsonic.server)+":";
+        subsonic.dir = dir;
+        for (const auto& w : subsonic_wanted) {
+            if (w.kind == fm::SubsonicSource::all_playlists || stations.size() >= startup_source_limit) {
+                subsonic_station.push_back(-1);
+                continue;
+            }
+            subsonic_station.push_back((int)stations.size());
+            stations.push_back({widen(w.name), "subsonic:" + (w.key.empty() ? "name:" + w.name : w.key), true});
+        }
+    } else if (!subsonic.server.empty() || !subsonic.username.empty() || !subsonic.password.empty()) {
+        logf("subsonic: subsonic.ini needs server=, username= and password= filled in; Subsonic is off");
+    }
 
     logf("custom-radio: %zu music files, mode=%s, data folder %s", files.size(),
          g_cfg.wheel_mode ? "wheel" : g_cfg.radio_off_mode ? "radio_off" : "hotkey", narrow(dir).c_str());
@@ -2746,9 +3012,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         else if(s.url.starts_with("plex:")){
             const auto name=s.url.substr(5);
             source_ids[i]=upper(name)=="LIBRARY"?plex_id("library"):plex_scope+source_key("name:",name);
+        }else if(s.url.starts_with("subsonic:")){
+            const auto key=s.url.substr(9);
+            source_ids[i]=key.starts_with("name:")?subsonic_scope+source_key("",key):subsonic_id(key);
         }else source_ids[i]=youtube_id(s.url);
     }
-    const int start=initial_source(stations,plex.on());
+    const int start=initial_source(stations,plex.on() || subsonic.on());
     if(pending_source.empty() && g_saved_id.empty() && !g_saved_source.empty() &&
        narrow(stations[start].name)==g_saved_source)g_saved_id=source_ids[start];
     logf("custom-radio: Custom starts on its last source: %s", narrow(stations[start].name).c_str());
@@ -2784,13 +3053,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         });
     }
     if (plex.on()) {
-        fm::plex_start(&logf, plex.cfg, plex.sources, [plex_station](int i, std::string name,
-                       std::vector<fm::YtTrack> t,std::string key) {
-            const int slot=i>=0 && i<int(plex_station.size())?plex_station[i]:-1;
-            if(slot<0 && t.empty())return;
-            std::lock_guard<std::mutex> lk(g_plex_added_mu);
-            g_plex_added.push_back({slot,std::move(name),std::move(key),std::move(t)});
-        });
+        fm::plex_start(&logf, plex.cfg, plex.sources, server_list_sink("plex", plex_station, plex_id));
+    }
+    if (subsonic.on()) {
+        fm::subsonic_start(&logf, subsonic, subsonic_wanted, server_list_sink("subsonic", subsonic_station, subsonic_id));
     }
     g_game_vol = g_cfg.game_radio_volume;
     if (g_cfg.media_slider >= 0 && g_cfg.media_slider < 6)
@@ -2808,11 +3074,26 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
             fm::wheel_set_icon_slot(-1);
             fm::custom_logo_start(&logf, bundled ? std::wstring{} : logo);
             logf("logo: using %s as Custom's logo", bundled ? "bundled CUSTOM artwork" : g_cfg.custom_logo.c_str());
+            // Album covers in its place while songs play (set on and off in game with song_cover), and the
+            // "off" picture while Custom isn't tuned in.
+            if (!bundled) {
+                const size_t dot = logo.find_last_of(L'.'), slash = logo.find_last_of(L"\\/");
+                const std::wstring off = (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash) ? logo.substr(0, dot) : logo) + L"-off.png";
+                if (GetFileAttributesW(off.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    g_logo_off = off;
+                    logf("logo: %s shows while Custom isn't tuned in", narrow(off.substr(off.find_last_of(L"\\/") + 1)).c_str());
+                }
+            }
+            if ((subsonic.on() && subsonic.covers) || !g_logo_off.empty()) {
+                fm::cover_tile_start(&logf);
+                g_cover_tile = true;
+            }
         }
     }
 
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
         g_tick_registered = true;
+        phone_start(host);   // answers the Bluetooth phone app, if it is installed
         // The wheel-open prompt is also an input signal when station text is borrowed.
         if (g_cfg.wheel_mode) fm::text_hook_install(&logf,kTemplateLabel);
         fm::pause_row::install(&logf,g_menu.act,host);
@@ -2828,6 +3109,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
 {
     if (g_host.get() != host) return;
+    phone_stop();
     if (g_tick_registered) g_host.unregister_tick(g_tick);
     g_tick_registered = false;
     native_panel.close();
@@ -2841,6 +3123,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     fm::overlay_stop();
     fm::yt_stop();
     fm::plex_stop();
+    if (g_cover_tile) fm::cover_tile_stop();
+    fm::subsonic_stop();
     fm::custom_logo_stop();
     fm::radio_objects_uninstall();
     fm::world_mix_uninstall();

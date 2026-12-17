@@ -168,7 +168,7 @@ try {
     Assert-Theme $data
     # An update must fill gaps without replacing a custom font, icon or profile.
     Remove-Item -LiteralPath "$data\radio-menu-theme\heading.ttf","$data\radio-menu-theme\prompts\xbox-a.png"
-    $mine = @('radio-menu-theme\body.ttf','radio-menu-theme\prompts\ps-x.png','radio.ini','youtube.txt','plex.txt','logo.png','music\sample.mp3')
+    $mine = @('radio-menu-theme\body.ttf','radio-menu-theme\prompts\ps-x.png','radio.ini','youtube.txt','plex.txt','subsonic.ini','logo.png','music\sample.mp3')
     foreach ($f in $mine) { Set-Content -LiteralPath (Join-Path $data $f) -NoNewline -Value "keep $f" }
     Copy-ModFiles $package $target
     foreach ($f in $mine) {

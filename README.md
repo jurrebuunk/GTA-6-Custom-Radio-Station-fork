@@ -1,6 +1,6 @@
 # GTA6 Custom Radio
 
-Add your own station to GTA VI's radio wheel. Play local music, YouTube playlists, Plex or Spotify. With game audio on, you can hear the music coming from your car, muffled through closed doors and fading as you walk away.
+Add your own station to GTA VI's radio wheel. Play local music, YouTube playlists, Plex, Subsonic servers (Navidrome, Gonic) or Spotify. With game audio on, you can hear the music coming from your car, muffled through closed doors and fading as you walk away.
 
 Rename the station, change controls and manage music from the pause menu. Add your own [station logo](#station-logo) with a single image file. Tune in from a car or a speaker, or let other drivers and shops pick Custom too. Custom doesn't add in-game DJ breaks or commercials.
 
@@ -82,6 +82,50 @@ Choose what to put on the wheel, then restart the game:
 
 Custom downloads songs from your server as you play and fetches the next one ahead. Plex has a separate cache in `cache\plex`. Set its size in `plex.txt` with `cache_mb` (default **2048 MiB**).
 
+### Subsonic (Navidrome, Gonic and others)
+
+Start the game once, then open `subsonic.ini` in your [radio folder](#where-your-files-live). Fill in `server=` with the address and port you open in a browser, for example `http://192.168.1.20:4533`, and your `username=` and `password=`. Then restart the game.
+
+Choose what to add to Custom:
+
+| Key | Default | What it does |
+| :--- | :--- | :--- |
+| `library` | `1` | Adds **Subsonic Library**, all the music on the server. |
+| `shuffle` | `1` | Adds **Subsonic Shuffle**, 500 random songs chosen by the server each time the game starts. |
+| `playlist` | `*` | `*` adds every playlist as its own source. To choose some, use one `playlist=Name` line for each. Leave it empty for none. |
+| `max_bitrate` | `0` | Has the server convert songs above this many kbit/s to MP3 (32 to 320). `0` plays them as they are. |
+| `cache_mb` | `2048` | Limits the song cache in `cache\subsonic`, in MiB. |
+| `covers` | `1` | Downloads album covers into `cache\covers` (256 × 256, up to 200 MB). While a Subsonic song plays on Custom, Custom's logo on the wheel shows its album cover, cut square from the middle; with the radio off or another station on, it shows the logo (or `logo-off.png`). Set **Show album cover** off (`song_cover=0` in `radio.ini`) to always show the logo. Jacked shows covers either way. Needs VISE 0.4 or later and Custom's own logo. |
+
+**Faster starts:** The mod remembers the lists in `cache\subsonic-lists.json`. At the next start Custom has them at once, also when the server is away; songs already in the cache play. In the background it asks the server again: the library is read again only when the server's last scan changed (and at least once a day), a playlist only when the server says it changed. The file holds song names and ids, never your login.
+
+**Your login:** The mod sends a token made from your password and a new random value with each request, never the password itself. It doesn't write your username, password or tokens to `radio.log`. The password is readable in `subsonic.ini`, so **keep that file private** and use a separate server account if you can. Outside your home network, use an `https://` address: on plain `http://`, others on the way can copy and reuse a token. Windows must trust the server's certificate.
+
+**If it doesn't play:** Search `radio.log` for `subsonic:`. If the server is off, the mod tries again every 30 seconds while the game and your other sources keep working. After a wrong username or password it stops until you restart, so your account doesn't get locked. LDAP accounts often can't use tokens. Use an account made on the server itself.
+
+Formats the mod can't play, such as Opus, are converted to MP3 by the server, which needs FFmpeg for that. **Gonic** only converts for apps you've set up: in its web page, add an MP3 transcoding profile for the client `GTA6CustomRadio`.
+
+### Phone app: Jacked (optional)
+
+**Jacked** is a separate mod, with its own repository and its own README. It runs on [phone-kit](https://github.com/dazacode/phone-kit) and puts your Subsonic music on the in-game phone:
+
+- your records, artists and playlists ("mixtapes"), listed A to Z
+- **Spin it** (in order), **Mix it up** (shuffled) and **Roll the Dice** (your whole library shuffled)
+- the song that's playing, with its cover, plus pause, next and previous
+- a **Jacked in / Jacked off** badge that shows whether you can hear it
+
+What you pick plays on a new **Phone** source on Custom.
+
+The two mods don't depend on each other. This mod works the same without Jacked. Jacked needs this mod, a Subsonic server in `subsonic.ini`, phone-kit 0.3.0+ and VISE 0.5.2+.
+
+**How they talk:** Jacked calls `bt.*` functions through phone-kit (`phone_kit.call` and `phone_kit.reply` events on VISE's event bus). This mod answers only the app with the id `bluetooth`, from the library and covers it already has, so Jacked needs no login of its own. The calls and answers are documented in [`src/phone_app.hpp`](src/phone_app.hpp).
+
+- **Message size:** VISE passes at most 512 values per message and 4 KB per piece of text, so lists come in pages and covers in parts.
+- **"Jacked in":** this means you're in a vehicle with its radio on Custom. Being near a radio playing Custom doesn't count.
+- **PlayStation controllers:** phone-kit only reads Xbox-style controllers. While Jacked is open, this mod passes on the DualSense or DualShock 4 buttons it reads itself (D-pad, Cross, Circle, Square, Triangle). It skips any button XInput already reports, so DS4Windows or Steam Input don't cause double presses.
+
+**If the phone app has a problem:** search `radio.log` for `phone:`. When the app first reaches the radio, the log says `phone: the Bluetooth app is talking to the radio`. If that line never appears, the app isn't installed or phone-kit isn't running; check `vise.log` for `[phone-kit]`.
+
 ## Controls
 
 These are the defaults for a fresh install. Updates keep your existing bindings. The wheel shows your assigned shortcuts. A dash means unassigned. The Custom on/off shortcut and controller shortcuts for when the wheel is closed start unassigned.
@@ -101,7 +145,7 @@ These are the defaults for a fresh install. Updates keep your existing bindings.
 
 DualSense, DualSense Edge and DualShock 4 work directly without DSX or DS4Windows. If your controller appears as an Xbox device, choose PlayStation under **Appearance → Controller icons**. This only changes the prompts.
 
-**Previous song:** For local, YouTube and Plex tracks, this restarts the current song once you're more than three seconds in. Press again near the beginning to go back a song. Spotify handles Previous itself.
+**Previous song:** For local, YouTube, Plex and Subsonic tracks, this restarts the current song once you're more than three seconds in. Press again near the beginning to go back a song. Spotify handles Previous itself.
 
 **Seeking:** With Custom playing, release the accelerator or brake before using the triggers. A light press or a keyboard step moves one second. A full press moves five seconds by default. Adjust **Seek step** under **Controls → Controller - Radio wheel**. Hold to repeat. Live streams can't seek. Spotify controls depend on the player.
 
@@ -114,7 +158,7 @@ Open **Pause → Custom Radio Settings**, directly below **Settings**. There's n
 | I want to… | What to change |
 | :--- | :--- |
 | Match the other stations' volume | In **Playback**, start with Custom at **90%** and built-in stations at **100%**. With game audio, these are roughly equal. It varies by song. The two levels save separately. |
-| Play songs in order | Turn off **Playback → Shuffle** for local, YouTube and Plex tracks. Spotify follows if supported. The shuffle shortcut only changes the current session. |
+| Play songs in order | Turn off **Playback → Shuffle** for local, YouTube, Plex and Subsonic tracks. Spotify follows if supported. The shuffle shortcut only changes the current session. |
 | Resume where I left off when tuning back in | Turn off **Playback → Radio Clock**. By default, track lists keep moving while you're tuned away or out of range. Pausing stops the clock. Spotify and live streams are excluded. |
 | Even out quiet and loud songs | **Playback → Even out song volume** is on by default. Custom uses ReplayGain tags or measures the track. Adjust the target under **Advanced → Audio**. Changes start with the next song. |
 | Hear Custom in other cars | With game audio on, set **World → Genre filter** to **Any taste**, then adjust **Custom Radio chance**. At 10%, about one in ten eligible station choices is Custom. Fixed stations and radios already playing don't change. Choose **Off** to stop new picks. |
@@ -127,6 +171,10 @@ See the [menu guide](docs/pause-row.md) for editing and the [settings reference]
 ### Station logo
 
 The **CUSTOM** artwork is built in. Put a square `logo.png` (ideally 256 × 256) beside `radio.ini` and restart to use your own. To restore the artwork, move your image out, keep `custom_logo=logo.png` and `station_icon=-1`, then restart. Leave `custom_logo=` empty to use the game's icon instead.
+
+Add a `logo-off.png` (the logo's name with `-off`) beside it and the wheel shows that one while Custom isn't the station that plays: with the radio off or on another station. Needs VISE 0.4 or later.
+
+For example, Jacked's repository includes a square Bluetooth pair: a blue `logo.png` and a grey, crossed-out `logo-off.png`. With `station_name=Bluetooth` and `song_cover=0`, the wheel shows the station as Bluetooth, connected or not.
 
 ### Fonts and button icons
 
@@ -184,14 +232,14 @@ Turn off **Custom Radio** in the launcher but leave the integrated host on. Sele
 
 Larp usually keeps its executable in `bin`. If `vodka.exe` is in the main folder, look for `plugins` right there.
 
-**Back up** `music`, `removed-music`, `radio.ini`, `youtube.txt`, `plex.txt`, `logo.png` and any custom theme files before moving installations.
+**Back up** `music`, `removed-music`, `radio.ini`, `youtube.txt`, `plex.txt`, `subsonic.ini`, `logo.png` and any custom theme files before moving installations.
 
 <details>
 <summary>Free up space or reset saved playback</summary>
 
 Close the game first.
 
-- `cache` holds downloaded YouTube songs and the separate `cache\plex` folder. Clear only the cache you want to rebuild. The mod will download those songs again.
+- `cache` holds downloaded YouTube songs, the separate `cache\plex` and `cache\subsonic` folders, Subsonic album covers in `cache\covers` and the remembered Subsonic lists in `subsonic-lists.json`. Clear only the cache you want to rebuild. The mod will download those songs again.
 - `tools` contains YouTube helpers. Missing tools download again if `youtube_auto_download=1`.
 - `loudness.txt` stores measurements. Deleting it makes the mod measure songs again.
 - `state.ini` remembers the last station and source. Remove it only to forget those choices.
@@ -215,7 +263,7 @@ To remove the mod by hand, delete only `plugins\gta6-custom-radio.asi`.
 
 ## FAQ
 
-**Can I add music while playing?** Yes. Add files to `music` or links under **Sources → YouTube Links**. Plex configuration changes need a restart.
+**Can I add music while playing?** Yes. Add files to `music` or links under **Sources → YouTube Links**. Plex and Subsonic configuration changes need a restart.
 
 **Can I use Spotify Free?** Yes. The mod doesn't require Premium. Ads and [Spotify's playback rules](https://support.spotify.com/us/article/shuffle-play/) still apply.
 
@@ -250,7 +298,7 @@ To remove the mod by hand, delete only `plugins\gta6-custom-radio.asi`.
 
 **Save the logs before restarting.** In the radio folder, `radio.log` covers the current run and `radio.log.1` keeps the previous non-empty log. Another restart can replace it. If there's no radio log, send `vise.log` from beside your standalone runner executable.
 
-[Report a problem](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues) with your runner, VISE and radio versions, the source, steps and symptoms. For cuts or crackling, include the track and approximate time. For missing or overlapping UI, include a screenshot and HUD size. Remove private details. Never post tokens or `plex.txt`.
+[Report a problem](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues) with your runner, VISE and radio versions, the source, steps and symptoms. For cuts or crackling, include the track and approximate time. For missing or overlapping UI, include a screenshot and HUD size. Remove private details. Never post tokens, `plex.txt` or `subsonic.ini`.
 
 ## Known limitations
 

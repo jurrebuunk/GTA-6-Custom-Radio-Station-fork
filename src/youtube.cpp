@@ -1,7 +1,7 @@
 // youtube.cpp  --  YouTube / YouTube Music playlists for the Custom station (see youtube.hpp).
 #include "youtube.hpp"
 #include "json_lite.hpp"
-#include "plex.hpp"
+#include "server_music.hpp"
 
 #include <windows.h>
 #include <winhttp.h>
@@ -553,7 +553,7 @@ bool yt_tools_ready() { return g_ready; }
 
 bool yt_cached(const std::string& id, std::wstring& path)
 {
-    if (plex_track(id)) return plex_cached(id, path);
+    if (SongCache* songs = server_songs(id)) return songs->cached(id, path);
     if (id.empty() || g_cache.empty()) return false;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((g_cache + L"\\" + widen(id) + L".*").c_str(), &fd);
@@ -574,7 +574,7 @@ bool yt_cached(const std::string& id, std::wstring& path)
 
 bool yt_downloading(const std::string& id)
 {
-    if (plex_track(id)) return plex_downloading(id);
+    if (SongCache* songs = server_songs(id)) return songs->downloading(id);
     if (id.empty() || !g_ready) return false;
     std::lock_guard<std::mutex> lk(g_mu);
     return g_downloading == id || std::find(g_queue.begin(), g_queue.end(), id) != g_queue.end();
@@ -582,15 +582,14 @@ bool yt_downloading(const std::string& id)
 
 void yt_prefetch(const std::vector<std::string>& ids)
 {
-    std::vector<std::string> plex;
+    // Songs asked for together come from one source: a server fetches its own.
     for (const auto& id : ids)
-        if (plex_track(id)) plex.push_back(id);
-    if (!plex.empty()) { plex_prefetch(plex); if (plex.size() == ids.size()) return; }
+        if (SongCache* songs = server_songs(id)) { songs->prefetch(ids); return; }
     if (!g_ready) return;
     std::lock_guard<std::mutex> lk(g_mu);
     if (!g_cache_mb || g_quit) return;
     for (const auto& id : ids)
-        if (!id.empty() && !plex_track(id) && std::find(g_queue.begin(), g_queue.end(), id) == g_queue.end()) g_queue.push_back(id);
+        if (!id.empty() && std::find(g_queue.begin(), g_queue.end(), id) == g_queue.end()) g_queue.push_back(id);
     while (g_queue.size() > 4) g_queue.pop_front();
     g_cv.notify_all();
 }
