@@ -1,5 +1,7 @@
 # GTA6 Custom Radio
 
+> **About this fork:** [kunaiss's GTA6 Custom Radio](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) 1.9.0 with three changes offered to it as pull requests: the [off logo](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/pull/91), [Subsonic servers](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/pull/92) and a [remote control for other mods](#remote-control-for-other-mods). It also passes PlayStation controller buttons to phone-kit apps and gives Subsonic songs their album names. **Jacked**, a phone app that uses the remote control, is a separate mod. Report problems with these additions here, not to kunaiss.
+
 Add your own station to GTA VI's radio wheel. Play local music, YouTube playlists, Plex, Subsonic servers (Navidrome, Gonic) or Spotify. With game audio on, you can hear the music coming from your car, muffled through closed doors and fading as you walk away.
 
 Rename the station, change controls and manage music from the pause menu. Add your own [station logo](#station-logo) with a single image file. Tune in from a car or a speaker, or let other drivers and shops pick Custom too. Custom doesn't add in-game DJ breaks or commercials.
