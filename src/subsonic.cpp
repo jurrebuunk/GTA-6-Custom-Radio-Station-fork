@@ -21,6 +21,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -71,6 +73,8 @@ using OnList = std::function<void(int, std::string, std::vector<YtTrack>, std::s
 
 constexpr int kPage = 500;             // the most the API gives at once
 constexpr size_t kMaxSongs = 100000;   // of a library
+constexpr int kCoverPixels = 256;
+constexpr unsigned long long kCoverBytes = 200ull << 20;   // cache\covers: the oldest go above this
 
 LogFn g_log = nullptr;
 SubsonicConfig g_cfg;
@@ -84,6 +88,7 @@ struct Song {
     std::string title, artist;
     double duration = 0;
     std::string album;    // for other mods browsing the radio (remote_control.hpp)
+    std::string cover;    // the server's id of the album cover; empty = none
 };
 
 // What a track id stands for, to download it.
@@ -91,6 +96,7 @@ struct Info {
     std::string id;       // the server's
     std::string ext;
     std::string title;    // for the log
+    std::string cover;
 };
 std::mutex g_mu;
 std::map<std::string, Info> g_info;   // by track id
@@ -262,6 +268,7 @@ std::vector<Song> songs_from(const std::vector<const Json*>& list)
         if (song.artist.empty()) song.artist = text(*s, "artist");
         song.duration = s->n("duration");
         song.album = text(*s, "album");
+        song.cover = text(*s, "coverArt");
         out.push_back(std::move(song));
     }
     return out;
@@ -285,7 +292,7 @@ std::vector<YtTrack> tracks_for(const std::vector<Song>& songs)
         t.artist = s.artist;
         t.duration = s.duration;
         t.album = s.album;
-        g_info[t.id] = Info{s.id, s.ext, s.artist.empty() ? s.title : s.artist + " - " + s.title};
+        g_info[t.id] = Info{s.id, s.ext, s.artist.empty() ? s.title : s.artist + " - " + s.title, s.cover};
         out.push_back(std::move(t));
     }
     return out;
@@ -423,6 +430,145 @@ std::string problem(const Answer& a)
     return "no answer (is the server running? is the address right? for https, does Windows trust its certificate?)";
 }
 
+// ---- covers -------------------------------------------------------------------------------------
+std::mutex g_cover_mu;
+std::condition_variable g_cover_cv;
+std::deque<std::string> g_cover_queue;   // server cover ids, the most wanted first
+std::set<std::string> g_cover_failed;    // not to be asked for again this session
+bool g_cover_quit = false;
+std::thread g_cover_thread;
+std::atomic<bool> g_covers_on{false};
+
+std::wstring cover_dir() { return g_cfg.dir + L"\\cache\\covers"; }
+
+// The cover's file name without the extension: a hash, like the songs' (any characters can be in its id).
+std::wstring cover_base(const std::string& cover)
+{
+    const std::string h = md5(g_cfg.server + "\ncover " + std::to_string(kCoverPixels) + "\n" + cover);
+    return h.empty() ? std::wstring() : cover_dir() + L"\\" + server::widen(h);
+}
+
+bool cover_file(const std::string& cover, std::wstring& path)
+{
+    const std::wstring base = cover_base(cover);
+    if (base.empty()) return false;
+    for (const wchar_t* e : {L".jpg", L".png"}) {
+        const DWORD a = GetFileAttributesW((base + e).c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) { path = base + e; return true; }
+    }
+    return false;
+}
+
+// Marks a cover as just used: the oldest are deleted first.
+void touch(const std::wstring& path)
+{
+    HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    SetFileTime(h, nullptr, nullptr, &now);
+    CloseHandle(h);
+}
+
+void prune_covers()
+{
+    struct F { std::wstring path; unsigned long long size; FILETIME used; };
+    std::vector<F> files;
+    unsigned long long total = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((cover_dir() + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const unsigned long long sz = (unsigned long long)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
+        files.push_back({cover_dir() + L"\\" + fd.cFileName, sz, fd.ftLastWriteTime});
+        total += sz;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(files.begin(), files.end(), [](const F& a, const F& b) { return CompareFileTime(&a.used, &b.used) < 0; });
+    for (const F& f : files) {
+        if (total <= kCoverBytes) break;
+        if (DeleteFileW(f.path.c_str())) total -= f.size;
+    }
+}
+
+void queue_cover(const std::string& cover, bool first)
+{
+    if (cover.empty() || !g_covers_on) return;
+    {
+        std::lock_guard<std::mutex> lk(g_cover_mu);
+        if (g_cover_failed.count(cover)) return;
+        const auto it = std::find(g_cover_queue.begin(), g_cover_queue.end(), cover);
+        if (it != g_cover_queue.end()) {
+            if (!first) return;
+            g_cover_queue.erase(it);
+        }
+        if (first) g_cover_queue.push_front(cover);
+        else g_cover_queue.push_back(cover);
+    }
+    g_cover_cv.notify_one();
+}
+
+void cover_loader()
+{
+    for (;;) {
+        std::string cover;
+        {
+            std::unique_lock<std::mutex> lk(g_cover_mu);
+            g_cover_cv.wait(lk, [] { return g_cover_quit || !g_cover_queue.empty(); });
+            if (g_cover_quit) return;
+            cover = g_cover_queue.front();
+            g_cover_queue.pop_front();
+        }
+        std::wstring have;
+        if (cover_file(cover, have)) continue;
+        const std::wstring base = cover_base(cover), part = base + L".download";
+        if (base.empty()) continue;
+        const unsigned long st =
+            http_get(url_for("getCoverArt", "id=" + url_encode(cover) + "&size=" + std::to_string(kCoverPixels)), nullptr, part);
+        if (g_quit) { DeleteFileW(part.c_str()); return; }
+        std::string head(16, '\0');
+        if (FILE* f = st == 200 ? _wfopen(part.c_str(), L"rb") : nullptr) {
+            head.resize(fread(head.data(), 1, head.size(), f));
+            fclose(f);
+        }
+        const std::string ext = st == 200 ? subsonic_image_type(head) : std::string();
+        if (!ext.empty() && MoveFileExW(part.c_str(), (base + server::widen(ext)).c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            prune_covers();
+            continue;
+        }
+        DeleteFileW(part.c_str());
+        // No cover (404, an error answer), or a picture the game can't show: not again this session. Without an
+        // answer at all it may come later.
+        std::lock_guard<std::mutex> lk(g_cover_mu);
+        if (st != 0) g_cover_failed.insert(cover);
+    }
+}
+
+void covers_start()
+{
+    g_cover_quit = false;
+    g_cover_queue.clear();
+    g_cover_failed.clear();
+    g_covers_on = true;
+    CreateDirectoryW(cover_dir().c_str(), nullptr);
+    g_cover_thread = std::thread([] {
+        try { cover_loader(); } catch (...) { L("subsonic: covers stopped (out of memory?)"); }
+    });
+}
+
+void covers_stop()
+{
+    {
+        std::lock_guard<std::mutex> lk(g_cover_mu);
+        g_cover_quit = true;
+    }
+    g_cover_cv.notify_all();
+    if (g_cover_thread.joinable()) g_cover_thread.join();
+    g_covers_on = false;
+}
+
 // ---- the lists, remembered for the next start ------------------------------------------------------
 struct List {
     std::string key;       // "library", "shuffle", "playlist:<id>"
@@ -475,7 +621,7 @@ std::string quote(const std::string& s)
 
 bool save_lists(const Lists& r)
 {
-    std::string o = "{\"version\":2,\"owner\":" + quote(lists_owner()) + ",\"stamp\":" + quote(r.stamp) +
+    std::string o = "{\"version\":3,\"owner\":" + quote(lists_owner()) + ",\"stamp\":" + quote(r.stamp) +
                     ",\"library_day\":" + std::to_string(r.library_day) + ",\"lists\":[";
     for (size_t i = 0; i < r.lists.size(); ++i) {
         const List& l = r.lists[i];
@@ -486,7 +632,7 @@ bool save_lists(const Lists& r)
             char d[32];
             snprintf(d, sizeof d, "%.3f", s.duration);
             o += std::string(k ? "," : "") + "[" + quote(s.id) + "," + quote(s.ext) + "," + quote(s.title) + "," +
-                 quote(s.artist) + "," + d + "," + quote(s.album) + "]";
+                 quote(s.artist) + "," + d + "," + quote(s.album) + "," + quote(s.cover) + "]";
         }
         o += "]}";
     }
@@ -513,7 +659,7 @@ bool load_lists(Lists& r)
     }
     Json root;
     JsonParser ps{body.data(), body.data() + body.size()};
-    if (body.empty() || !ps.value(root) || root.kind != Json::Obj || root.n("version") != 2 || root.s("owner") != lists_owner())
+    if (body.empty() || !ps.value(root) || root.kind != Json::Obj || root.n("version") != 3 || root.s("owner") != lists_owner())
         return false;
     r.stamp = root.s("stamp");
     r.library_day = (long long)root.n("library_day");
@@ -521,8 +667,8 @@ bool load_lists(Lists& r)
         List one{l->s("key"), l->s("name"), l->s("changed"), {}};
         if (const Json* songs = l->get("songs"); songs && songs->kind == Json::Arr)
             for (const Json& s : songs->arr) {
-                if (s.kind != Json::Arr || s.arr.size() != 6 || s.arr[0].kind != Json::Str || s.arr[0].str.empty()) continue;
-                one.songs.push_back(Song{s.arr[0].str, s.arr[1].str, s.arr[2].str, s.arr[3].str, s.arr[4].num, s.arr[5].str});
+                if (s.kind != Json::Arr || s.arr.size() != 7 || s.arr[0].kind != Json::Str || s.arr[0].str.empty()) continue;
+                one.songs.push_back(Song{s.arr[0].str, s.arr[1].str, s.arr[2].str, s.arr[3].str, s.arr[4].num, s.arr[5].str, s.arr[6].str});
             }
         if (!one.key.empty() && !one.songs.empty()) r.lists.push_back(std::move(one));
     }
@@ -535,7 +681,7 @@ std::string fingerprint(const std::vector<Song>& songs)
     for (const Song& s : songs) {
         char d[32];
         snprintf(d, sizeof d, "%.3f", s.duration);
-        all += s.id + '\x1f' + s.ext + '\x1f' + s.title + '\x1f' + s.artist + '\x1f' + d + '\x1f' + s.album + '\x1e';
+        all += s.id + '\x1f' + s.ext + '\x1f' + s.title + '\x1f' + s.artist + '\x1f' + d + '\x1f' + s.album + '\x1f' + s.cover + '\x1e';
     }
     return md5(all) + ":" + std::to_string(songs.size());
 }
@@ -834,6 +980,7 @@ void subsonic_start(LogFn log, const SubsonicConfig& cfg, std::vector<SubsonicSo
     CreateDirectoryW((cfg.dir + L"\\cache").c_str(), nullptr);
     L("subsonic: server %s, %zu source(s) asked for in subsonic.ini", g_cfg.server.c_str(), wanted.size());
     subsonic_songs().start(log, cfg.dir + L"\\cache\\subsonic", cfg.cache_mb, fetch);
+    covers_start();
     g_lister = std::thread([wanted = std::move(wanted), on_list = std::move(on_list)] {
         // An exception on this thread would end the game.
         try { lister(wanted, on_list); } catch (...) { L("subsonic: couldn't read the server's music (out of memory?)"); }
@@ -843,6 +990,7 @@ void subsonic_start(LogFn log, const SubsonicConfig& cfg, std::vector<SubsonicSo
 void subsonic_stop()
 {
     g_quit = true;
+    covers_stop();
     if (g_lister.joinable()) g_lister.join();
     subsonic_songs().stop();
 }
@@ -851,6 +999,29 @@ SongCache& subsonic_songs()
 {
     static SongCache songs("subsonic-");
     return songs;
+}
+
+bool subsonic_cover(const std::string& track_id, std::wstring& path)
+{
+    if (!g_covers_on) return false;
+    std::string cover;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        const auto it = g_info.find(track_id);
+        if (it == g_info.end()) return false;
+        cover = it->second.cover;
+    }
+    if (cover.empty()) return false;
+    if (cover_file(cover, path)) { touch(path); return true; }
+    queue_cover(cover, true);
+    return false;
+}
+
+std::string subsonic_image_type(const std::string& h)
+{
+    if (h.size() >= 3 && h.compare(0, 3, "\xFF\xD8\xFF") == 0) return ".jpg";
+    if (h.size() >= 8 && h.compare(0, 8, "\x89PNG\r\n\x1A\n") == 0) return ".png";
+    return {};
 }
 
 } // namespace fm

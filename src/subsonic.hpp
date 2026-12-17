@@ -59,4 +59,11 @@ std::string subsonic_token(const std::string& password, const std::string& salt)
 // can send something else than asked for (its own conversion settings, or an error message).
 std::string subsonic_audio_type(const std::string& head);
 
+// The album cover of a Subsonic song (its track id), 256 pixels, as a .jpg or .png file in cache\covers (the oldest
+// go above 200 MB). False while it isn't there: it is then downloaded, so ask again a moment later. Also false for
+// a song without a cover. Any thread. (This fork only: for the Jacked phone app.)
+bool subsonic_cover(const std::string& track_id, std::wstring& path);
+// What a downloaded cover is, by its first bytes: ".jpg", ".png" or "" (not a picture that can be shown).
+std::string subsonic_image_type(const std::string& head);
+
 } // namespace fm

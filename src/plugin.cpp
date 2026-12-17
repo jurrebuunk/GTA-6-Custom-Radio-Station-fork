@@ -42,6 +42,7 @@
 #include "plex.hpp"
 #include "subsonic.hpp"
 #include "remote_control.hpp"
+#include "picture.hpp"
 #include "spotify.hpp"
 #include "level.hpp"
 #include "lyrics.hpp"
@@ -2390,10 +2391,51 @@ private:
 };
 PluginRadio g_remote_radio;
 
+// radio.cover(id) (this fork only, for the Jacked phone app): the album cover of a Subsonic song as a square JPEG
+// data URL in parts of at most 3800 characters (a string passed on by a Luau script can't be longer than 4 KiB):
+// {"url": [parts]}, {"url": null} when it has none, or {"pending": true} while it is downloaded (ask again).
+std::string cover_reply(const std::string& payload)
+{
+    using fm::json::Json;
+    Json root;
+    fm::json::JsonParser ps{payload.data(), payload.data() + payload.size()};
+    if (!ps.value(root) || root.kind != Json::Obj || root.s("fn") != "radio.cover") return {};
+    const Json* id = root.get("id");
+    if (!id || (id->kind != Json::Num && id->kind != Json::Str)) return {};
+    char num[32];
+    snprintf(num, sizeof num, "%.0f", id->num);
+    const std::string echo = id->kind == Json::Str ? fm::remote::quote(id->str) : std::string(num);
+    const Json* args = root.get("args");
+    const std::string track = args && args->kind == Json::Arr && !args->arr.empty() && args->arr[0].kind == Json::Str ? args->arr[0].str : "";
+    const auto reply = [&](const std::string& v) { return "{\"id\":" + echo + ",\"ok\":true,\"v\":" + v + "}"; };
+    if (!fm::subsonic_songs().owns(track)) return reply("{\"url\":null}");
+    std::wstring file;
+    if (!fm::subsonic_cover(track, file)) return reply("{\"pending\":true}");
+    static std::map<std::wstring, std::string> made;   // the last few
+    std::string url;
+    if (const auto it = made.find(file); it != made.end()) url = it->second;
+    else {
+        for (const float quality : {0.8f, 0.6f}) {
+            const std::string jpeg = fm::square_jpeg(file, 180, quality);   // shown at 2x on the 345 px wide phone page
+            if (jpeg.empty()) break;
+            url = "data:image/jpeg;base64," + fm::base64(jpeg);
+            if (url.size() < 24000) break;   // room in one event
+            url.clear();
+        }
+        if (made.size() >= 8) made.clear();
+        made[file] = url;
+    }
+    if (url.empty()) return reply("{\"url\":null}");
+    std::string parts;
+    for (size_t at = 0; at < url.size(); at += 3800) parts += (at ? "," : "") + fm::remote::quote(url.substr(at, 3800));
+    return reply("{\"url\":[" + parts + "]}");
+}
+
 void VISE_CALL on_remote_call(void*, vise_str_view_t, vise_str_view_t payload)
 {
     static bool told = false;
-    const std::string reply = fm::remote::answer(g_remote_radio, std::string(payload.data, payload.len));
+    std::string reply = cover_reply(std::string(payload.data, payload.len));
+    if (reply.empty()) reply = fm::remote::answer(g_remote_radio, std::string(payload.data, payload.len));
     if (reply.empty()) return;
     if (!told) { told = true; logf("remote: another mod is steering Custom (custom_radio.call)"); }
     g_host.emit_event("custom_radio.reply", reply, VISE_EVENT_EMIT_DEFERRED);

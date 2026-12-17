@@ -427,6 +427,33 @@ void not_subsonic()
 }
 
 // The lists are there at once at the next start, also with the server away; unchanged ones aren't read again.
+// Album covers (this fork, for the Jacked phone app): downloaded when asked for, then there at once.
+void covers()
+{
+    const std::string jpeg = std::string("\xFF\xD8\xFF\xE0", 4) + std::string(200, 'j');
+    Server s([&](const Request& r) -> Response {
+        if (r.method == "getRandomSongs")
+            return ok(R"("randomSongs":{"song":[)" + song("c1", "mp3", R"(,"coverArt":"al-1")") + "," + song("c2") + "," +
+                      song("c3", "mp3", R"(,"coverArt":"broken")") + "]}");
+        if (r.method == "getCoverArt") return r["id"] == "al-1" && r["size"] == "256" ? Response{jpeg} : Response{"<html>", 404};
+        return ok();
+    });
+    Session x(config(s, "library=0\nplaylist=\n"));
+    CHECK(until([&] { return x.lists.size() == 1; }));
+    const auto t = x.lists.got.at(0).tracks;
+    CHECK(t.size() == 3);
+    if (t.size() != 3) return;
+    std::wstring file;
+    CHECK(!fm::subsonic_cover(t[0].id, file));   // asked for now
+    CHECK(until([&] { return fm::subsonic_cover(t[0].id, file); }));
+    CHECK(file.ends_with(L".jpg") && slurp(file) == jpeg);
+    CHECK(!fm::subsonic_cover(t[1].id, file) && !fm::subsonic_cover("subsonic-nope", file));   // no cover
+    CHECK(!fm::subsonic_cover(t[2].id, file));
+    Sleep(300);
+    CHECK(!fm::subsonic_cover(t[2].id, file) && s.count("getCoverArt") == 2);   // a failed one isn't asked for again
+    CHECK(fm::subsonic_image_type("\x89PNG\r\n\x1A\nxx") == ".png" && fm::subsonic_image_type("<html>").empty());
+}
+
 void remembered_lists()
 {
     const fs::path dir = root / "remember";
@@ -562,7 +589,7 @@ int wmain(int argc, wchar_t** argv)
         {"library by album", library_by_album}, {"songs", songs}, {"bitrate limit", bitrate_limit},
         {"refused login", refused_login}, {"server down, then up", server_down_then_up},
         {"hanging server", hanging_server}, {"not a Subsonic server", not_subsonic},
-        {"remembered lists", remembered_lists}, {"Plex on the shared cache", plex}};
+        {"covers", covers}, {"remembered lists", remembered_lists}, {"Plex on the shared cache", plex}};
     for (const auto& [name, test] : tests) {
         const int before = failures;
         test();
