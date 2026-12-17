@@ -41,6 +41,7 @@
 #include "youtube.hpp"
 #include "plex.hpp"
 #include "subsonic.hpp"
+#include "remote_control.hpp"
 #include "spotify.hpp"
 #include "level.hpp"
 #include "lyrics.hpp"
@@ -64,6 +65,7 @@
 #include <memory>
 #include <atomic>
 #include <mutex>
+#include <unordered_map>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -1695,6 +1697,17 @@ bool file_ready(const std::wstring& p)
     return true;
 }
 
+// Local Music's files as other mods see them (remote control): set at the start and by watch_music.
+std::mutex g_local_mu;
+std::vector<std::wstring> g_local_files;
+unsigned g_local_version = 0;
+void share_local_files(const std::vector<std::wstring>& files)
+{
+    std::lock_guard<std::mutex> lk(g_local_mu);
+    g_local_files = files;
+    ++g_local_version;
+}
+
 std::atomic<bool> g_local_songs{false};   // the music folder has songs (set by watch_music)
 bool g_has_local = false;                 // Custom has a Local Music source
 
@@ -1735,6 +1748,7 @@ void watch_music(std::wstring dir, std::vector<std::wstring> known)
             known = ready;
             fm::level_add_files(added);   // measured in the background before they come up
             if (!known.empty()) g_local_songs = true;
+            share_local_files(ready);
             g_engine.set_files(std::move(ready));
         }
     }
@@ -2159,6 +2173,258 @@ int g_game_w = 0, g_game_h = 0;   // the game's output size (0 = unknown)
 #include "menu_spotify_live.inc"
 #include "menu_integration.inc"
 
+// ---- remote control: other mods steer Custom over VISE's host events (see remote_control.hpp) -----------
+vise_handle_t g_remote_sub{};
+bool g_remote_on = false;
+int g_queue_station = -1;      // Custom's Queue source (radio.queue), added the first time
+std::string g_queue_name;      // what plays on it, as the caller named it
+
+// Local Music's song ids: the path in the music folder, or the whole path for a file found elsewhere.
+std::wstring music_dir() { return g_data_dir + L"\\music\\"; }
+std::string local_id(const std::wstring& file)
+{
+    const std::wstring dir = music_dir();
+    return narrow(file.size() > dir.size() && _wcsnicmp(file.c_str(), dir.c_str(), dir.size()) == 0 ? file.substr(dir.size()) : file);
+}
+std::wstring local_file(const std::string& id)
+{
+    std::wstring f = widen(id);
+    std::replace(f.begin(), f.end(), L'/', L'\\');
+    const bool whole = f.size() > 2 && (f[1] == L':' || (f[0] == L'\\' && f[1] == L'\\'));
+    return whole ? f : music_dir() + f;
+}
+
+class PluginRadio : public fm::remote::Radio {
+public:
+    fm::remote::Now now() override
+    {
+        fm::remote::Now n;
+        if (!g_engine_started) return n;
+        const fm::NowPlaying np = g_engine.now_playing();
+        n.source = g_engine.station_index();
+        n.source_name = n.source == g_queue_station ? g_queue_name : narrow(g_engine.station_name(n.source));
+        n.title = np.title.empty() ? np.text : np.title;
+        n.artist = np.artist;
+        n.id = is_local(n.source) && !np.id.empty() ? local_id(widen(np.id)) : np.id;
+        n.album = album_of(n.source, np.id);
+        n.pos_s = np.pos_s;
+        n.len_s = np.len_s;
+        n.paused = g_user_paused;
+        n.tuned = g_custom_live || g_custom_here;
+        n.volume = g_engine.volume();
+        n.shuffle = g_cfg.shuffle;
+        return n;
+    }
+    std::vector<fm::remote::SourceInfo> sources() override
+    {
+        std::vector<fm::remote::SourceInfo> out;
+        if (!g_engine_started) return out;
+        for (int i = 0; i < (int)g_engine.station_count(); ++i) {
+            fm::remote::SourceInfo s;
+            s.index = i;
+            s.name = i == g_queue_station ? g_queue_name : narrow(g_engine.station_name(i));
+            s.kind = kind(i);
+            if (g_engine.station_off(i)) continue;
+            unsigned version = 0;
+            const auto list = songs(i, version);
+            s.songs = list ? (int)list->size() : (g_engine.media_source(i) || s.kind == "stream") ? -1 : -2;
+            s.version = version;
+            out.push_back(std::move(s));
+        }
+        return out;
+    }
+    fm::remote::Songs songs(int i, unsigned& version) override
+    {
+        if (!g_engine_started || i < 0 || i >= (int)g_engine.station_count() || i >= (int)lists_.size()) return nullptr;
+        List& l = lists_[i];
+        if (is_local(i)) {
+            std::lock_guard<std::mutex> lk(g_local_mu);
+            if (!l.songs || l.version != g_local_version) {
+                auto out = std::make_shared<std::vector<fm::remote::Song>>();
+                out->reserve(g_local_files.size());
+                for (const std::wstring& f : g_local_files) {
+                    const std::string id = local_id(f);
+                    const size_t slash = id.find_last_of("\\/"), dot = id.find_last_of('.');
+                    const size_t name_at = slash == std::string::npos ? 0 : slash + 1;
+                    const std::string name = id.substr(name_at, dot != std::string::npos && dot > name_at ? dot - name_at : std::string::npos);
+                    out->push_back({id, name, "", slash == std::string::npos ? std::string() : id.substr(0, slash), 0});
+                }
+                l.songs = std::move(out);
+                l.version = g_local_version;
+            }
+        } else {
+            const auto tracks = g_engine.tracks(i);
+            if (!tracks) return nullptr;
+            if (!l.songs || l.tracks.lock() != tracks) {
+                auto out = std::make_shared<std::vector<fm::remote::Song>>();
+                out->reserve(tracks->size());
+                for (const fm::YtTrack& t : *tracks) out->push_back({t.id, t.title, t.artist, t.album, t.duration});
+                l.songs = std::move(out);
+                l.tracks = tracks;
+                l.version = ++versions_;
+            }
+        }
+        version = l.version;
+        return l.songs;
+    }
+    bool select(int i) override
+    {
+        if (!g_engine_started || !g_engine.select_station(i)) return false;
+        switched("switched source by another mod");
+        return true;
+    }
+    bool play(int i, const std::string& id) override
+    {
+        if (!g_engine_started || i < 0 || i >= (int)g_engine.station_count()) return false;
+        if (!g_engine.play_song(i, is_local(i) ? narrow(local_file(id)) : id)) return false;
+        switched("song picked by another mod");
+        return true;
+    }
+    int queue(const std::string& name, const std::vector<std::string>& ids, const std::string& start) override
+    {
+        if (!g_engine_started) return -1;
+        std::unordered_map<std::string, const fm::YtTrack*> known;
+        std::vector<std::shared_ptr<const std::vector<fm::YtTrack>>> keep;   // the songs the pointers point at
+        for (int i = 0; i < (int)g_engine.station_count(); ++i) {
+            auto tracks = i == g_queue_station ? nullptr : g_engine.tracks(i);
+            if (!tracks) continue;
+            for (const fm::YtTrack& t : *tracks) known.emplace(t.id, &t);
+            keep.push_back(std::move(tracks));
+        }
+        std::vector<fm::YtTrack> songs;
+        for (const std::string& id : ids)
+            if (const auto it = known.find(id); it != known.end()) songs.push_back(*it->second);
+        if (songs.empty()) return -1;
+        if (g_queue_station < 0) {
+            fm::Station q;
+            q.name = L"Queue";
+            q.url = "queue:";
+            q.youtube = true;   // a song list
+            q.in_order = true;
+            g_queue_station = can_add_nonlocal_source() ? g_engine.add_station(q) : -1;
+            if (g_queue_station < 0) return -1;
+            source_ids[g_queue_station] = "queue";
+            logf("remote: the Queue source is on Custom (songs another mod picked)");
+        }
+        const std::string first = start.empty() || !known.count(start) ? songs[0].id : start;
+        logf("remote: playing '%s' (%zu songs) on the Queue source", name.c_str(), songs.size());
+        g_queue_name = name;
+        g_engine.set_tracks(g_queue_station, std::move(songs));
+        g_engine.play_song(g_queue_station, first);
+        switched("songs queued by another mod");
+        return g_queue_station;
+    }
+    bool control(const std::string& what, const fm::json::Json* value) override
+    {
+        if (!g_engine_started) return false;
+        if (what == "pause" || (what == "toggle" && !g_user_paused)) {
+            if (!g_user_paused) logf("custom-radio: paused (by another mod)");
+            g_user_paused = true;
+        } else if (what == "play" || what == "toggle") {
+            resume_after_pause("by another mod");
+        } else if (what == "next") {
+            g_engine.next_track();
+        } else if (what == "prev") {
+            g_engine.prev_track();
+        } else if (what == "seek") {
+            g_engine.seek_by((int)std::clamp(value->num * 1000.0, -3600000.0, 3600000.0));
+        } else if (what == "volume") {
+            g_vol_ms = GetTickCount64();
+            g_vol_shown = volume_saves.adjust(true, std::clamp((int)value->num, 0, 100) - g_engine.volume(), g_vol_ms);
+        } else if (what == "shuffle" && (value->num != 0) != g_cfg.shuffle) {
+            g_cfg.shuffle = value->num != 0;
+            g_engine.set_shuffle(g_cfg.shuffle);
+            logf("custom-radio: shuffle %s (by another mod)", g_cfg.shuffle ? "on" : "off");
+        }
+        return true;
+    }
+
+private:
+    struct List {
+        fm::remote::Songs songs;
+        std::weak_ptr<const std::vector<fm::YtTrack>> tracks;
+        unsigned version = 0;
+    };
+    std::array<List, fm::RadioEngine::kMaxStations> lists_{};
+    unsigned versions_ = 0;
+    std::string album_id_, album_;   // the last album_of answer
+
+    static bool is_local(int i)
+    {
+        return i >= 0 && i < (int)g_engine.station_count() && kind(i) == "local";
+    }
+    static std::string kind(int i)
+    {
+        if (i == g_queue_station) return "queue";
+        if (const int m = g_engine.station_media(i)) return m == 1 ? "spotify" : m == 2 ? "apple" : "tidal";
+        const std::string url = g_engine.station_url(i);
+        if (url.empty()) return "local";
+        if (!g_engine.station_list(i)) return "stream";
+        if (url.rfind("http", 0) == 0) return "link";
+        return url.substr(0, url.find(':'));   // "plex", ...
+    }
+    std::string album_of(int i, const std::string& id)
+    {
+        if (id.empty() || is_local(i)) return {};
+        if (id != album_id_) {
+            album_id_ = id;
+            album_.clear();
+            if (const auto tracks = g_engine.tracks(i))
+                for (const fm::YtTrack& t : *tracks)
+                    if (t.id == id) { album_ = t.album; break; }
+        }
+        return album_;
+    }
+    // As switching with the buttons: Custom plays again, the wheel and the saved source follow.
+    static void switched(const char* why)
+    {
+        resume_after_pause(why);
+        announce();
+        remember_source();
+        g_engine.request_media();
+        g_source_ms = GetTickCount64();
+        if (g_cfg.now_playing) { g_np_src_ms = g_source_ms; g_np_src_seq = g_engine.now_playing_seq(); }
+    }
+};
+PluginRadio g_remote_radio;
+
+void VISE_CALL on_remote_call(void*, vise_str_view_t, vise_str_view_t payload)
+{
+    static bool told = false;
+    const std::string reply = fm::remote::answer(g_remote_radio, std::string(payload.data, payload.len));
+    if (reply.empty()) return;
+    if (!told) { told = true; logf("remote: another mod is steering Custom (custom_radio.call)"); }
+    g_host.emit_event("custom_radio.reply", reply, VISE_EVENT_EMIT_DEFERRED);
+}
+
+// custom_radio.now when something other mods show changed (not for the position alone).
+void remote_tick()
+{
+    if (!g_remote_on) return;
+    static std::string last;
+    const std::string key = std::to_string(g_engine.now_playing_seq()) + "/" + std::to_string(g_engine.station_index()) + "/" +
+                            std::to_string(g_user_paused) + std::to_string(g_custom_live || g_custom_here) +
+                            std::to_string(g_cfg.shuffle) + "/" + std::to_string(g_engine.volume());
+    if (key == last) return;
+    last = key;
+    g_host.emit_event("custom_radio.now", fm::remote::now_json(g_remote_radio.now()), VISE_EVENT_EMIT_DEFERRED);
+}
+
+void remote_start()
+{
+    if (g_host.subscribe_event("custom_radio.call", &on_remote_call, nullptr, &g_remote_sub) != VISE_OK) {
+        logf("remote: this VISE has no host events (VISE 0.5 or later): other mods can't steer Custom");
+        return;
+    }
+    g_remote_on = true;
+}
+
+void remote_stop()
+{
+    if (g_remote_on) g_host.unsubscribe_event(g_remote_sub);
+    g_remote_on = false;
+}
+
 // The Custom Radio Settings page is served on the script tick. VISE 0.6 runs script ticks only while the
 // game's gameplay scripts run, so none come while the pause menu is open: changes queued up unseen and
 // were thrown away as stale when the game resumed (issues #70 and #64). When ticks have stopped, the
@@ -2270,6 +2536,7 @@ void VISE_CALL on_tick(void*, double dt)
     take_added_youtube();
     take_server_lists();
     fm::logo_off_tick(dt, !(g_custom_live || g_custom_here));
+    remote_tick();
     // The music folder got its first songs and Custom had no Local Music source: add it.
     if (!g_has_local && g_local_songs.load()) {
         fm::Station local;
@@ -3371,6 +3638,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         g_watch_quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         g_watch = std::thread(watch_music, dir + L"\\music", files);
     }
+    share_local_files(files);
     g_engine.start(&logf, std::move(stations), std::move(files), g_cfg.shuffle, g_cfg.volume, start);
     g_engine.set_radio_clock(g_cfg.radio_clock);
     g_engine.set_repeat_count(g_cfg.repeat_count);
@@ -3426,6 +3694,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     fm::overlay_set_frame_hook(&pause_menu_frame);   // the settings page while no script ticks come (#70)
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
         g_tick_registered = true;
+        remote_start();   // after the tick: answers are sent on it
         // The wheel-open prompt is also an input signal when station text is borrowed.
         if (g_cfg.wheel_mode) fm::text_hook_install(&logf,kTemplateLabel);
         fm::pause_row::install(&logf,g_menu.act,host);
@@ -3444,6 +3713,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     fm::overlay_set_frame_hook(nullptr);
     { std::lock_guard<std::recursive_mutex> wait(g_pause_menu_mu); }   // a frame that was serving the page is done
     fm::overlay_unbind_vise_hud();
+    remote_stop();
     if (g_tick_registered) g_host.unregister_tick(g_tick);
     g_tick_registered = false;
     native_panel.close();

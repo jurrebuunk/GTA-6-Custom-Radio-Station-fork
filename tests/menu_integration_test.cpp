@@ -601,6 +601,17 @@ int wmain(int argc, wchar_t **argv) {
     REQUIRE(fm::logo_off_file((root / L"art.v2.jpg").wstring()) == (root / L"art.v2-off.png").wstring());
     fs::remove(root / L"logo-off.png");
     fs::remove(root / L"art.v2-off.png");
+    // Remote control: Local Music's song ids are paths in the music folder (any case), or whole paths for
+    // files found elsewhere, and come back as the same files.
+    {
+        const std::wstring music = g_data_dir + L"\\music\\", song = music + L"Band\\Song.mp3";
+        REQUIRE(local_id(song) == "Band\\Song.mp3" && local_file("Band\\Song.mp3") == song && local_file("Band/Song.mp3") == song);
+        std::wstring upper = song;
+        for (wchar_t& c : upper) c = (wchar_t)towupper(c);
+        REQUIRE(local_id(upper) == "BAND\\SONG.MP3");
+        REQUIRE(local_id(L"D:\\Elsewhere\\x.mp3") == "D:\\Elsewhere\\x.mp3" && local_file("D:\\Elsewhere\\x.mp3") == L"D:\\Elsewhere\\x.mp3");
+        REQUIRE(local_file("\\\\nas\\music\\x.flac") == L"\\\\nas\\music\\x.flac");
+    }
     std::cout << "PASS: menu navigation, cancel, v1.6.1 settings migration, Now Playing, stable sources, "
                  "clipboard/file YouTube edits, stale completions, empty library, no network.\n";
     return 0;

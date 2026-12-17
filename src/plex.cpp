@@ -137,6 +137,7 @@ std::vector<YtTrack> tracks_from(const Json& mc)
         t.artist = m.s("originalTitle");                    // the song's own artist, when not the album's
         if (t.artist.empty()) t.artist = m.s("grandparentTitle");
         t.duration = m.n("duration") / 1000.0;
+        t.album = m.s("parentTitle");
         info.title = t.artist.empty() ? t.title : t.artist + " - " + t.title;
         g_info[t.id] = std::move(info);
         out.push_back(std::move(t));

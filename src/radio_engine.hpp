@@ -26,12 +26,14 @@ struct Station {
     std::string  url;    // empty = local music station
     bool youtube = false;   // url is a YouTube / YouTube Music link (songs come from set_tracks)
     int  media = 0;         // 1 = Spotify, 2 = Apple Music, 3 = TIDAL: an app / web player steered through Windows' media controls
+    bool in_order = false;  // its songs always play in their listed order, shuffle or not (a queue picked by another mod)
 };
 
 struct NowPlaying {
     std::string text;     // "Artist - Title" (or the title / file name / stream title alone)
     std::string title;    // song title alone
     std::string artist;   // empty when the file has no artist tag
+    std::string id;       // the song: its file (local music, UTF-8) or its track id (YtTrack::id); empty for a stream
     double pos_s = 0, len_s = 0;   // position / length of the current song in seconds (0 = unknown)
 };
 
@@ -52,6 +54,10 @@ public:
     }
     bool media_requested(int index) const { return index>=0 && requested_media_.load()==index; }
     bool select_station(int index); // restore a previously saved, now available source
+    // Switches to a source and plays this song of it now, then goes on from there (in a shuffled source the rest
+    // stays shuffled). id: a file of Local Music (UTF-8 path) or a track id of a song list. A song the source
+    // doesn't have: it plays as usual. False = not a source with songs.
+    bool play_song(int index, const std::string& id);
     void next_station();
     void prev_station();
     void next_track();                // local music: next file; stream: next station
@@ -77,6 +83,9 @@ public:
     void heartbeat();                 // called every game tick; audio pauses if ticks stop (game paused)
     void set_tracks(int station, std::vector<YtTrack> tracks);   // a YouTube station's songs (any thread)
     int track_list_state(int station); // 0 checking, 1 ready, 2 failed
+    // A song list source's songs as they are now (any thread; never changes: set_tracks makes a new one). Null =
+    // not a song list, or still loading.
+    std::shared_ptr<const std::vector<YtTrack>> tracks(int station);
     // A new list of local music files (any thread): new songs join the play order at random places among
     // the ones not played yet, removed ones drop out, the song playing goes on.
     void set_files(std::vector<std::wstring> files);
@@ -90,6 +99,9 @@ public:
     int          add_station(Station s);
     static constexpr int kMaxLibraryStations=64, kMaxStations=kMaxLibraryStations+3; // Spotify, Apple Music and TIDAL each have a slot
     std::wstring station_name(int i) const;
+    std::string  station_url(int i) const { return i >= 0 && i < count() ? stations_[i].url : std::string(); }
+    int          station_media(int i) const { return i >= 0 && i < count() ? stations_[i].media : 0; }
+    bool         station_list(int i) const { return i >= 0 && i < count() && stations_[i].youtube; }   // a song list (set_tracks)
     // Takes a source off Custom (or puts it back), e.g. a link removed from youtube.txt while the game
     // runs. Its place stays (indices don't move); switching sources skips it. Taking off the source that
     // plays moves to the next one.
@@ -105,7 +117,8 @@ public:
 
 private:
     void worker();
-    void publish_title(const std::string& text, const std::string& song, const std::string& artist);
+    void publish_title(const std::string& text, const std::string& song, const std::string& artist,
+                       const std::string& id = {});
 
     mutable std::mutex title_mx_;
     NowPlaying np_;
@@ -125,6 +138,9 @@ private:
     std::mutex yt_mu_;
     using Playlist = std::shared_ptr<const std::vector<YtTrack>>;
     std::vector<Playlist> yt_;   // immutable per-station snapshots; null = loading, empty = failed
+    std::mutex want_mu_;
+    int want_station_ = -1;      // play_song: the source and song to play next
+    std::string want_id_;
     std::atomic<bool> shuffle_{true};
     std::atomic<bool> repeat_{false};
     std::atomic<int> repeat_count_{1}, repeat_left_{1};
